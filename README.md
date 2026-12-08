@@ -1,391 +1,412 @@
+<div align="center">
+
+<img src="docs/assets/multi-agent-platform-banner.png" alt="Multi-Agent AI Orchestration Platform Banner" width="100%" />
+
 # Multi-Agent AI Orchestration Platform
 
-A production-grade, modular backend system engineered to coordinate specialized autonomous agents, standardized tool ecosystems, hybrid retrieval (RAG), persistent memory, human oversight, and execution replay.
+**A full-stack, state-machine-driven AI orchestration platform built with LangGraph, FastAPI, Next.js 16, Hybrid RAG, Model Context Protocol (MCP), PostgreSQL checkpointing, ChromaDB semantic memory, Human-in-the-Loop governance, and OpenTelemetry.**
+
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110%2B-009688?style=flat-square&logo=fastapi&logoColor=white)](src/app/main.py)
+[![LangGraph](https://img.shields.io/badge/LangGraph-StateGraph-4F46E5?style=flat-square)](src/app/orchestration/graph.py)
+[![Next.js 16](https://img.shields.io/badge/Next.js-16%20%2B%20React%2019-0F172A?style=flat-square&logo=nextdotjs&logoColor=white)](frontend/package.json)
+[![PostgreSQL & Chroma](https://img.shields.io/badge/Storage-PostgreSQL%2016%20%7C%20ChromaDB%20%7C%20Redis%207-1E293B?style=flat-square)](docker-compose.yml)
+[![Tests](https://img.shields.io/badge/Verified-402%20Backend%20%7C%2028%20Frontend%20Tests-10B981?style=flat-square)](docs/development/testing.md)
+
+[See It in Action](#02--see-it-in-action) • [Architecture](#04--architecture) • [Quickstart](#11--getting-started) • [Benchmarks](#10--benchmarks-and-evaluation) • [Documentation](#13--documentation)
+
+</div>
 
 ---
 
-## 🏛️ System Overview
+## Table of Contents
 
-The **Multi-Agent AI Orchestration Platform** provides an enterprise-ready reference architecture for complex, multi-agent AI systems. Rather than relying on simple linear prompt chains or unconstrained autonomous loops, the platform employs **LangGraph StateGraph** to enforce directed state machines, cycle limits, and durable checkpointing.
+- [01 — Product Introduction](#01--product-introduction)
+- [02 — See It in Action](#02--see-it-in-action)
+- [03 — Real Product Walkthrough](#03--real-product-walkthrough)
+- [04 — Architecture](#04--architecture)
+- [05 — How Agent Orchestration Works](#05--how-agent-orchestration-works)
+- [06 — Core Engineering Capabilities](#06--core-engineering-capabilities)
+- [07 — Technology Stack](#07--technology-stack)
+- [08 — Engineering Decisions](#08--engineering-decisions)
+- [09 — Testing and Verification](#09--testing-and-verification)
+- [10 — Benchmarks and Evaluation](#10--benchmarks-and-evaluation)
+- [11 — Getting Started](#11--getting-started)
+- [12 — Repository Structure](#12--repository-structure)
+- [13 — Documentation](#13--documentation)
+- [14 — Security and Limitations](#14--security-and-limitations)
+- [15 — Engineering Takeaways](#15--engineering-takeaways)
+- [16 — Project Information](#16--project-information)
 
-Specialized agents (Research, Data, Code, and Final Synthesis) operate under the dynamic supervision of a Supervisor agent, executing tools through a hardened execution registry equipped with call budgets, run-scoped tool failure isolation, and SSRF defenses.
+---
+
+## 01 — Product Introduction
+
+Prototype LLM scripts rely on fragile linear chains or unconstrained tool loops that fail unpredictably under real operational constraints: runaway agent cycles, unguarded SSRF/eval tool execution, loss of in-flight execution state across restarts, brittle dense-only retrieval, and client-side leakage of provider API keys.
+
+The **Multi-Agent AI Orchestration Platform** engineers those failure modes out of the runtime:
+
+- **Bounded Graph Control:** A LangGraph `StateGraph` supervisor dynamically dispatches specialist agents (`research`, `data`, `code`, `final`) within explicit step limits and typed shared state.
+- **Defense-in-Depth Security:** Next.js acts strictly as a same-origin Backend-for-Frontend (BFF) proxy with HTTPOnly cookie forwarding, while FastAPI enforces JWT/OIDC authentication, RBAC, tiered Redis/PostgreSQL rate limiting, AST arithmetic parsing, DNS-pinned SSRF filtering, and per-run tool budgets.
+- **Durable Oversight & Debugging:** Workflows checkpoint to PostgreSQL, pause at `approval_gate` via LangGraph `interrupt()` for human review, support time-travel fork/replay, and emit OpenTelemetry correlation headers (`X-Execution-ID`, `X-Trace-ID`).
+
+---
+
+## 02 — See It in Action
+
+<div align="center">
+  <img src="docs/assets/screenshots/workspace.png" alt="Command Workspace showing Task Composer, HITL Thread Gate, and LangGraph Topology" width="100%" />
+  <p><em>Command Workspace (<code>/workspace</code>) running on the local Docker Compose stack: Multi-Agent Task Composer, exact-thread HITL inspection gate, and interactive LangGraph topology viewer.</em></p>
+</div>
+
+---
+
+## 03 — Real Product Walkthrough
+
+Every screenshot below was captured directly from the live containerized Next.js Studio + FastAPI backend (`1440×900` desktop viewport).
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/approvals.png">
+        <img src="docs/assets/screenshots/approvals.png" alt="HITL Governance & Execution Replay Workspace" width="100%" />
+      </a>
+      <br />
+      <strong>HITL Governance &amp; Execution Replay (<code>/approvals</code>)</strong><br />
+      Inspect paused LangGraph checkpoints by <code>thread_id</code>, submit structured human review decisions (<code>approve</code>, <code>reject</code>, <code>modify</code>, <code>take_over</code>), or fork historical threads via Admin-only <code>POST /api/v1/orchestration/replay</code> with optional route/tool overrides.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/knowledge.png">
+        <img src="docs/assets/screenshots/knowledge.png" alt="Knowledge & Memory RAG Workspace" width="100%" />
+      </a>
+      <br />
+      <strong>Knowledge &amp; Memory Workspace (<code>/knowledge</code>)</strong><br />
+      Upload documents (<code>.txt</code>, <code>.md</code>, <code>.pdf</code>, <code>.json</code>, <code>.csv</code> up to 10 MB) or raw text into ChromaDB, switch retrieval strategies (<code>rrf</code>, <code>weighted</code>, <code>semantic</code>, <code>bm25</code>), run grounded RAG Q&amp;A with source citations, and manage scoped semantic memories.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/capabilities.png">
+        <img src="docs/assets/screenshots/capabilities.png" alt="Capabilities, Providers & Security Controls Workspace" width="100%" />
+      </a>
+      <br />
+      <strong>Capabilities &amp; Security Controls (<code>/capabilities</code>)</strong><br />
+      Read-only inspection of active LLM provider readiness (showing <code>openrouter/free</code> active without exposing secrets), MCP server connectivity, native guarded tool schemas, and enforced RBAC/SSRF controls.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/screenshots/telemetry.png">
+        <img src="docs/assets/screenshots/telemetry.png" alt="Runtime Telemetry & Correlation Workspace" width="100%" />
+      </a>
+      <br />
+      <strong>Runtime Telemetry (<code>/telemetry</code>)</strong><br />
+      Live browser-session request inspector displaying measured round-trip timings, <code>200</code>/error outcomes, rate-limit quota headers, and propagated <code>X-Execution-ID</code> / <code>X-Trace-ID</code> correlation headers returned by FastAPI.
+    </td>
+  </tr>
+</table>
+
+> [!NOTE]
+> **Screenshot capture scope:** `workspace.png`, `approvals.png`, `knowledge.png`, `capabilities.png`, and `telemetry.png` were captured directly against the live stack. A dedicated `agent-execution.png` capture of a newly completed live OpenRouter run and an active paused approval payload are omitted here because the running container's upstream OpenRouter credential returned `AuthenticationError` during capture; the topology graph reconstructs visited nodes post-execution from `agents_used`, `status`, and `pending_approval`.
+
+---
+
+## 04 — Architecture
 
 ```mermaid
-graph TD
-    Client["Client / External Consumer"] -->|HTTP / JSON| API["FastAPI REST API Layer<br/>(22 Paths / 25 Operations)"]
+flowchart LR
+    Browser["Browser Client<br/>127.0.0.1:3001"] -->|"Same-origin JSON / Multipart<br/>(Origin & Sec-Fetch-Site validated)"| NextBFF["Next.js 16 App Router + BFF<br/>(/workspace, /approvals, /knowledge,<br/>/capabilities, /telemetry, /api/proxy/*)"]
+    NextBFF -->|"http://backend:8000<br/>HTTPOnly Bearer + X-Execution-ID"| FastAPI["FastAPI REST API (22 paths / 25 ops)<br/>Auth (JWT/OIDC/Dev) · RBAC · Rate Limiter"]
 
-    subgraph Core Services
-        API --> HealthService["HealthService<br/>(Liveness & Self-Healing Readiness)"]
-        API --> AgentService["AgentService<br/>(Single Agent + Tool Registry)"]
-        API --> OrchestrationService["OrchestrationService<br/>(LangGraph Coordinator)"]
-        API --> RAGService["RAGService<br/>(Hybrid Ingestion & Search)"]
-        API --> MemoryService["MemoryService<br/>(Chroma Semantic Store)"]
-        API --> MCPService["MCPService<br/>(Server & Client Adapter)"]
-        API --> ReplayService["ReplayService<br/>(Thread Fork & State Override)"]
+    FastAPI --> Graph["LangGraph StateGraph<br/>Checkpointed Workflow"]
+    FastAPI --> RAG["Hybrid RAG Service<br/>Chroma Dense + BM25 + RRF"]
+    FastAPI --> MemSvc["Semantic Memory Service<br/>Scope Isolation + Consolidation"]
+    FastAPI --> Replay["ReplayService<br/>Fork & State Override"]
+
+    subgraph Orchestration["LangGraph Execution Engine"]
+        MemPre["memory_retrieval"] --> Sup["Supervisor Agent<br/>(JSON Route + Step Guard)"]
+        Sup -->|"research"| Res["Research Agent"]
+        Sup -->|"data"| Data["Data Agent"]
+        Sup -->|"code"| Code["Code Agent (Non-Exec)"]
+        Res --> Sup
+        Data --> Sup
+        Code --> Sup
+        Sup -->|"final / review"| Gate["approval_gate<br/>(LangGraph interrupt)"]
+        Gate -->|"approved / resumed"| Final["Final Agent<br/>(Synthesis + Memory Extract)"]
     end
 
-    subgraph LangGraph Orchestration Engine
-        OrchestrationService --> Supervisor["Supervisor Agent<br/>(Intent Classification & Plan)"]
-        Supervisor -->|Route| ResearchAgent["Research Agent<br/>(Web & Doc Search)"]
-        Supervisor -->|Route| DataAgent["Data Agent<br/>(Arithmetic & Stats)"]
-        Supervisor -->|Route| CodeAgent["Code Agent<br/>(Static Code Synthesis)"]
-        Supervisor -->|Synthesize| FinalAgent["Final Agent<br/>(Answer Aggregation)"]
+    Graph --> MemPre
+    Res & Data & Code --> Registry["Guarded ToolRegistry<br/>Budget: 10 · Fail Limit: 3"]
+    Registry --> Native["Native Tools<br/>Calculator (AST) · SafeHTTP (SSRF) · KnowledgeSearch"]
+    Registry --> MCP["MCPToolAdapter<br/>FastMCP Client/Server"]
 
-        Supervisor -.->|Sensitive / Low Confidence| ApprovalGate["ApprovalGate Node<br/>(LangGraph interrupt)"]
-    end
-
-    subgraph Tool & Extension Ecosystem
-        ResearchAgent --> ToolRegistry["Tool Registry<br/>(Guarded Execution)"]
-        DataAgent --> ToolRegistry
-
-        ToolRegistry --> NativeTools["Native Tools<br/>• Calculator (AST)<br/>• HTTP GET (SSRF-Hardened)"]
-        ToolRegistry --> RAGTool["Knowledge Search Tool<br/>(Hybrid RAG)"]
-        ToolRegistry --> MCPAdapter["MCP Tool Adapter<br/>(Local MCP Tools)"]
-    end
-
-    subgraph State, Memory & Persistence
-        ApprovalGate -.-> Checkpointer["LangGraph Checkpointer<br/>(AsyncPostgresSaver / MemorySaver)"]
-        OrchestrationService --> Checkpointer
-        OrchestrationService --> LongTermMemory["Long-Term Semantic Memory<br/>(Chroma: agent_memory)"]
-        RAGService --> VectorStore["Vector Store<br/>(Chroma: knowledge_base)"]
-    end
-
-    subgraph Observability & Guardrails
-        API -.-> OTel["OpenTelemetry Tracing<br/>(Spans & Context Propagation)"]
-        ToolRegistry -.-> Guardrails["Tool Guardrails<br/>(Budget: 10 calls, Failures: 3, Payload limits)"]
-        OrchestrationService -.-> CostTracker["Cost Tracker<br/>(Per-Model Token Accounting)"]
-    end
+    Graph <--> PG[("PostgreSQL 16<br/>AsyncPostgresSaver + Ownership")]
+    RAG <--> ChromaRAG[("ChromaDB<br/>knowledge_base")]
+    MemSvc <--> ChromaMem[("ChromaDB<br/>agent_memory")]
+    FastAPI <--> Redis[("Redis 7<br/>Revocation + Rate Limits")]
+    FastAPI -.-> OTel["OpenTelemetry<br/>Spans · Metrics · Cost · Redaction"]
 ```
 
 ---
 
-## ⚡ Core Capabilities
+## 05 — How Agent Orchestration Works
 
-- **State-Machine Orchestration**: Directed multi-agent collaboration with explicit loop limits (`MAX_ITERATIONS = 10`) and dynamic replanning via LangGraph.
-- **Provider-Agnostic LLM Layer**: Unified interface supporting OpenRouter, Google Gemini, Groq, local models, and a deterministic offline Mock provider.
-- **Provider-Agnostic LLM Layer**: Unified interface supporting OpenRouter, Google Gemini, Groq, OpenAI, and a deterministic offline Mock provider (`mock`).
-- **Model Context Protocol (MCP)**: Native integration with Anthropic's MCP specification, allowing dynamic tool discovery and execution via local or external MCP servers.
-- **Hybrid Retrieval-Augmented Generation (RAG)**: Multi-format parsing (`.txt`, `.md`, `.pdf`), local ONNX dense embeddings (`all-MiniLM-L6-v2`), BM25 lexical search, and Reciprocal Rank Fusion (RRF $\alpha=0.6$).
-- **Dual-Tier Memory**:
-  - *Working Memory*: Thread execution history and scratchpads persisted to PostgreSQL via LangGraph's `AsyncPostgresSaver` (or in-memory `MemorySaver`).
-  - *Long-Term Semantic Memory*: Persistent knowledge stored in Chroma (`agent_memory`), featuring entity extraction, cosine deduplication ($>0.85$), TTL sweeps, and composite ranking ($0.65\text{sim} + 0.25\text{imp} + 0.10\text{recency}$).
-- **Human-in-the-Loop (HITL)**: Native LangGraph `interrupt()` gates triggered by sensitive actions or low supervisor confidence ($<0.65$), supporting asynchronous thread inspection and resumption.
-- **Execution Replay & Time-Travel Debugging**: Historical checkpoint restoration, thread branching (`fork=True`), and mock tool injection for regression analysis.
-- **Defense-in-Depth Security**: SSRF & DNS-rebinding protection on HTTP requests, AST-based arithmetic parsing without `eval()`, non-executing CodeAgent persona, payload size limits, and consecutive-failure tool disablement.
-- **Distributed Observability**: OpenTelemetry spans across endpoints, graph steps, agent reasoning, and tool calls, complemented by token cost calculation and latency metrics.
-- **Self-Healing Infrastructure**: Asynchronous connection pool re-initialization ensuring zero-downtime recovery when downstream databases start up out-of-order.
+1. **Pre-execution Context (`memory_retrieval`):** Loads top-$K$ scoped memories from `ChromaMemoryStore` before planning begins.
+2. **Dynamic Routing (`supervisor`):** `SupervisorAgent` inspects task state and `agent_results` and outputs a structured routing JSON decision (`research`, `data`, `code`, or `final`), enforcing `MAX_ORCHESTRATION_STEPS = 8`.
+3. **Specialist Execution & Tool Invocation:**
+   - `ResearchAgent`: Pre-fetches explicitly referenced `https?://` URLs via `SafeHTTPGetTool` (when allowlisted and permitted) and invokes `http_get` / `knowledge_search` / MCP schemas once per hop.
+   - `DataAgent`: Invokes `CalculatorTool` (safe AST math evaluator) and registry tools for quantitative tasks.
+   - `CodeAgent`: Performs static code/design synthesis with tool-registry access and explicitly never executes shell commands or untrusted code.
+4. **Human-in-the-Loop Interruption (`approval_gate`):** Pauses execution cleanly via LangGraph `interrupt()` when `require_human_review=true`, supervisor confidence drops below `0.65`, specialist retry count hits `HITL_MAX_SPECIALIST_RETRIES` (`2`), or an escalation rule triggers — returning `status: "interrupted"` with the exact `thread_id`. Resuming via `POST /api/v1/hitl/resume/{thread_id}` accepts `approve`, `reject`, `modify`, or `take_over`.
+5. **Final Synthesis & Memory Persistence (`final`):** `FinalAgent` synthesizes specialist findings (without further tool calls), persists deterministic post-task strategy/preference memories into `agent_memory`, and returns the typed response with correlation headers.
 
 ---
 
-## 🛠️ Technology Stack
+## 06 — Core Engineering Capabilities
 
-| Layer | Technology | Purpose |
+<details>
+<summary><strong>Explore all 11 implemented platform subsystems (click to expand)</strong></summary>
+
+1. **Multi-Agent Coordination ([src/app/orchestration/graph.py](src/app/orchestration/graph.py)):** Directed cyclical `StateGraph` with typed `OrchestrationState`, loop ceiling (`MAX_ORCHESTRATION_STEPS = 8`), and single-agent `ToolCallingAgent` mode (`AGENT_MAX_ITERATIONS = 5`) via `POST /api/v1/agent/run`.
+2. **Guarded Tool Registry ([src/app/tools/registry.py](src/app/tools/registry.py)):** Enforces run-scoped call budgets (`MAX_TOOL_CALLS_PER_RUN = 10`), consecutive-failure circuit breaking (`TOOL_FAILURE_DISABLE_THRESHOLD = 3`), JSON size bounds (`64 KB` input / `1 MB` output), `tool:sensitive` / `mcp:execute` RBAC checks, AST-only arithmetic (`CalculatorTool`), and DNS-pinning/IP-filtering (`SafeHTTPGetTool`).
+3. **Model Context Protocol (`MCP`) ([src/app/mcp/](src/app/mcp/)):** Built-in FastMCP reference tools (`mcp.local.calculator`, `mcp.local.text_stats`) adapted onto the unified `BaseTool` interface with explicit tool allowlisting (`MCP_ALLOWED_TOOLS`, disabled by default via `MCP_ENABLED=false`).
+4. **Hybrid RAG Pipeline ([src/app/rag/](src/app/rag/)):** Streaming file validation (`.txt`, `.md`, `.pdf`, `.json`, `.csv`), `RecursiveChunker`, local ONNX embeddings (`all-MiniLM-L6-v2`, `384d`), mock (`64d`) or OpenAI (`1536d`), BM25 lexical scoring, Reciprocal Rank Fusion ($\alpha = 0.6$, $k = 60$), and grounded citation generation (`POST /api/v1/knowledge/query`).
+5. **Dual-Tier Semantic Memory ([src/app/memory/](src/app/memory/)):** PostgreSQL / in-memory LangGraph working checkpoints paired with scoped Chroma `agent_memory`, composite ranking ($0.65\text{ sim} + 0.25\text{ imp} + 0.10\text{ recency}$), cosine deduplication (`MEMORY_CONSOLIDATION_THRESHOLD = 0.90`), and TTL cleanup.
+6. **Durable Checkpointing ([src/app/memory/working_memory.py](src/app/memory/working_memory.py)):** `AsyncPostgresSaver` with self-healing `asyncio.Lock` pool recovery on `/api/v1/health` and ephemeral `MemorySaver` mode for local zero-DB testing.
+7. **Human-in-the-Loop Governance ([src/app/hitl/](src/app/hitl/)):** Policy-driven `EscalationPolicy` gates, thread state inspection (`GET /api/v1/hitl/pending/{thread_id}`), and `Command(resume=...)` resumption.
+8. **Execution Replay & Thread Forking ([src/app/replay/service.py](src/app/replay/service.py)):** Admin-only `POST /api/v1/orchestration/replay` supporting checkpoint restoration, branched thread forks, task/route overrides, and mock tool result injection.
+9. **Auth, RBAC, Revocation & Rate Limiting ([src/app/auth/](src/app/auth/), [src/app/security/](src/app/security/)):** Fail-closed HS256+/RS256/ES256/EdDSA JWT and OIDC JWKS validation (`dev` bypass blocked in `APP_ENV=production`), resource ownership enforcement, SHA-256 `jti` revocation, and tiered sliding/fixed-window rate limiting backed by Redis 7 or PostgreSQL 16.
+10. **OpenTelemetry Observability ([src/app/observability/](src/app/observability/)):** Span hierarchy (`orchestration.run`, `supervisor.decide_route`, `agent.execute`, `llm.call`, `tool.execute`, `rag.retrieve`), bounded-cardinality metrics, log/traceback secret redaction, `X-Execution-ID` / `X-Trace-ID` headers, and versioned pricing estimates (`MODEL_PRICING_REGISTRY`).
+11. **Next.js 16 Operations Studio ([frontend/](frontend/)):** App Router dark-mode UI (`React 19`, `Tailwind CSS 4`, `@xyflow/react`, `Zustand`, `TanStack Query`, `Zod`) backed by a strict same-origin BFF (`validateSameOrigin`, `STUDIO_ALLOWED_ORIGINS`, `ALLOW_DEV_TOKEN_BINDING=false` in prod).
+
+</details>
+
+---
+
+## 07 — Technology Stack
+
+| Layer | Technologies | Repository Path |
 |---|---|---|
-| **Language & Runtime** | Python 3.12 (compatible with 3.11+) | Core platform programming language |
-| **Web Framework** | FastAPI 0.110+, Uvicorn | High-performance ASGI REST API |
-| **Orchestration** | LangGraph, LangChain Core | Cyclical state graphs, supervisor routing, checkpointing |
-| **Data Validation** | Pydantic v2, Pydantic Settings | Typed request/response models and environment validation |
-| **Tool Protocol** | Model Context Protocol (MCP) SDK v2 | Standardized tool discovery and execution |
-| **Vector Database** | Chroma DB | Persistent embedding storage for RAG and semantic memory |
-| **Embeddings** | ONNX Runtime (`all-MiniLM-L6-v2`) | Local, offline, zero-cost semantic embedding generation |
-| **Relational Storage** | PostgreSQL 16 (`psycopg`, `psycopg-pool`) | Durable LangGraph checkpointing, ownership, and shared security store fallback |
-| **Shared Security Store / Cache** | Redis 7 (async RESP2 TCP client) | Distributed JWT revocation & tiered API rate limiting (marked `non_critical` on `/api/v1/health`) |
-| **Observability** | OpenTelemetry Python SDK | Distributed tracing, context propagation, bounded metrics & log redaction |
-| **Testing & Quality** | Pytest, Pytest-Asyncio, AnyIO, Ruff | 402 offline tests + 4 live-infra tests (406 total), static analysis, code formatting |
-| **Containerization** | Docker, Docker Compose | Production non-root container and coordinated service stack |
+| **Frontend & BFF** | Next.js 16 (App Router, `standalone`), React 19, TypeScript 5.9, Tailwind CSS 4, `@xyflow/react`, Zustand, TanStack Query, Zod | [frontend/](frontend/) |
+| **API & Security** | FastAPI, Uvicorn, Pydantic v2 / `pydantic-settings`, `PyJWT[crypto]`, tiered rate limiter & SHA-256 revocation | [src/app/api/](src/app/api/), [src/app/auth/](src/app/auth/), [src/app/security/](src/app/security/) |
+| **Orchestration & LLM** | LangGraph (`StateGraph`), `openai` SDK (`OpenRouter`, `Groq`, `OpenAI`), `google-genai` (`Gemini`), `MockLLMProvider` | [src/app/orchestration/](src/app/orchestration/), [src/app/llm/](src/app/llm/) |
+| **Tools & Protocol** | Native `ToolRegistry`, AST `CalculatorTool`, SSRF-hardened `SafeHTTPGetTool`, `KnowledgeSearchTool`, `mcp` SDK v2 | [src/app/tools/](src/app/tools/), [src/app/mcp/](src/app/mcp/) |
+| **RAG & Persistence** | ChromaDB (`knowledge_base`, `agent_memory`), ONNX `all-MiniLM-L6-v2`, `pypdf`, PostgreSQL 16 (`psycopg`, `langgraph-checkpoint-postgres`), Redis 7 | [src/app/rag/](src/app/rag/), [src/app/memory/](src/app/memory/) |
+| **Observability & Quality** | OpenTelemetry SDK (`memory` \| `console` \| `none`), Pytest, Vitest, Ruff, ESLint, Docker & Compose v2 | [src/app/observability/](src/app/observability/), [tests/](tests/), [docker-compose.yml](docker-compose.yml) |
 
 ---
 
-## 📂 Repository Structure
+## 08 — Engineering Decisions
 
-```
-multi-agent-orchestration-platform/
-├── .dockerignore                 # Container build exclusions (.git, .venv, caches)
-├── .env.example                  # Complete environment variable template
-├── Dockerfile                    # Secure Python 3.12-slim image (non-root appuser)
-├── docker-compose.yml            # Coordinated backend, PostgreSQL, and Redis stack
-├── pyproject.toml                # Project packaging and Ruff configuration
-├── requirements.txt              # Pinned production dependencies
-├── requirements-dev.txt          # Development, testing, and linting dependencies
-├── README.md                     # Project overview and documentation index
-├── benchmarks/
-│   ├── README.md                 # Benchmark methodology and reproducibility notes
-│   └── results/benchmark_report.json
-├── demo/
-│   └── data/                     # Canonical demo fixtures
-├── docs/                         # Comprehensive engineering documentation
-│   ├── README.md                 # Documentation navigation index
-│   ├── architecture/             # System overview, runtime flow, component map, diagrams
-│   ├── api/                      # Authoritative REST API specification (22 paths / 25 ops)
-│   ├── development/              # Setup, configuration inventory, testing strategy
-│   ├── operations/               # Deployment, OVR, Phase I–M reports, maintenance backlog
-│   ├── security/                 # Threat model, SSRF protection, guardrails, Auth/RBAC
-│   └── decisions/                # Architectural Decision Records (ADRs 001–005)
-├── frontend/                     # Next.js App Router Studio UI & BFF proxy (`/`, `/approvals`, `/knowledge`, `/capabilities`, `/telemetry`)
-├── scripts/
-│   ├── run_demo.py               # Canonical end-to-end demonstration
-│   ├── verification/             # Host infrastructure verification script (`verify_infra.ps1`)
-│   └── verify_deployment.py      # Deployment verification and smoke test
-├── src/
-│   └── app/
-│       ├── main.py               # FastAPI application factory, lifespan, CORS, rate-limit middleware
-│       ├── api/                  # REST API routers and route controllers
-│       ├── auth/                 # OIDC/JWT validation, revocation, RBAC, and resource ownership
-│       ├── security/             # Redis/Postgres/Memory security storage & tiered rate limiting
-│       ├── agents/               # Supervisor and specialist agent personas (Research, Data, Code, Final)
-│       ├── orchestration/        # LangGraph StateGraph, typed state, node routing
-│       ├── llm/                  # Multi-provider LLM abstraction (OpenRouter, Gemini, Groq, OpenAI, Mock)
-│       ├── tools/                # Native tools (Calculator, SafeHTTP, RAG) and guarded registry
-│       ├── mcp/                  # MCP Client, reference Server, and Tool Adapter
-│       ├── rag/                  # Document parsing, recursive chunking, BM25 + ONNX hybrid retrieval
-│       ├── memory/               # PostgreSQL working memory checkpointer and Chroma semantic store
-│       ├── hitl/                 # Action approval policies, gating nodes, and resume handlers
-│       ├── observability/        # OpenTelemetry tracing, system metrics, token pricing calculator
-│       ├── evaluation/           # Offline evaluation framework and benchmark dataset runner
-│       ├── replay/               # Checkpoint restoration, thread fork, and state override engine
-│       ├── services/             # Cross-cutting business logic services
-│       ├── core/                 # Typed configuration and structured logging
-│       └── models/               # Domain Pydantic schemas and data contracts
-└── tests/                        # Automated unit, API, service-backed, E2E, and live infra tests
-```
+| Decision | Choice & Rationale | Architecture Record |
+|---|---|---|
+| **Directed Cyclical State Machine** | Adopted LangGraph `StateGraph` + `OrchestrationState` instead of linear chains or unbounded ReAct loops so routing stays inspectable, cycle-bounded, and pause/resume capable. | [ADR 001](docs/decisions/001-langgraph-orchestration.md) |
+| **Hybrid Native + MCP Tools** | Kept core tools (`CalculatorTool`, `SafeHTTPGetTool`, `KnowledgeSearchTool`) in-process for low latency and strict guardrails while adapting external tools via `MCPToolAdapter`. | [ADR 002](docs/decisions/002-mcp-tool-architecture.md) |
+| **Hybrid RRF Retrieval** | Combined local ONNX dense embeddings (`all-MiniLM-L6-v2`) with BM25 lexical scoring and Reciprocal Rank Fusion ($\alpha = 0.6$) for zero-cost offline precision without cross-encoder latency. | [ADR 003](docs/decisions/003-hybrid-rag.md) |
+| **Dual-Tier Memory & HITL** | Separated transient PostgreSQL execution checkpoints from scoped long-term Chroma semantic memory, gating low-confidence or review-flagged actions with native `interrupt()`. | [ADR 004](docs/decisions/004-memory-and-hitl.md) |
+| **Spans, Guardrails & Replay** | Built structured OTel spans with secret redaction, 10-call / 3-failure run guardrails, and checkpoint forking (`ReplayService`) for deterministic debugging. | [ADR 005](docs/decisions/005-observability-and-replay.md) |
 
 ---
 
-## 🔌 API Surface Summary
+## 09 — Testing and Verification
 
-The application exposes **22 unique URI paths** representing **25 HTTP operations**:
+All automated regression suites passed against the current codebase on branch `feature/final-verification-deployment-readiness`:
 
-| Domain | Method | Endpoint Path | Description |
-|---|---|---|---|
-| **Health** | `GET` | `/health` | Lightweight process liveness probe |
-| **Health** | `GET` | `/api/v1/health` | Comprehensive readiness probe with self-healing checks |
-| **Auth** | `POST` | `/api/v1/auth/revoke` | Revoke active bearer/cookie JWT or (Admin) explicit `jti` |
-| **Agent** | `POST` | `/api/v1/agent/run` | Execute single tool-calling agent |
-| **Orchestration** | `POST` | `/api/v1/orchestration/run` | Execute multi-agent LangGraph workflow |
-| **Orchestration** | `POST` | `/api/v1/orchestration/replay` | Time-travel replay or fork from checkpoint |
-| **HITL** | `GET` | `/api/v1/hitl/pending/{thread_id}` | Inspect paused thread requiring approval |
-| **HITL** | `POST` | `/api/v1/hitl/resume/{thread_id}` | Submit human approval decision to resume |
-| **Knowledge** | `POST` | `/api/v1/knowledge/documents` | Ingest raw text document into knowledge base |
-| **Knowledge** | `GET` | `/api/v1/knowledge/documents` | List indexed documents |
-| **Knowledge** | `POST` | `/api/v1/knowledge/documents/upload` | Multipart file upload (`.txt`, `.md`, `.pdf`) |
-| **Knowledge** | `DELETE` | `/api/v1/knowledge/documents/{id}` | Delete document and vector chunks |
-| **Knowledge** | `POST` | `/api/v1/knowledge/search` | Execute hybrid search (dense + BM25 + RRF) |
-| **Knowledge** | `POST` | `/api/v1/knowledge/query` | RAG query returning synthesized answer |
-| **Knowledge** | `GET` | `/api/v1/knowledge/stats` | Retrieve vector store statistics |
-| **Memory** | `POST` | `/api/v1/memory` | Create new semantic long-term memory |
-| **Memory** | `GET` | `/api/v1/memory` | List semantic memories by scope |
-| **Memory** | `GET` | `/api/v1/memory/{id}` | Get memory item by ID |
-| **Memory** | `DELETE` | `/api/v1/memory/{id}` | Delete memory item by ID |
-| **Memory** | `POST` | `/api/v1/memory/search` | Semantic search with composite ranking |
-| **Memory** | `POST` | `/api/v1/memory/consolidate` | Deduplicate vectors and purge expired TTL items |
-| **Memory** | `GET` | `/api/v1/memory/stats` | Retrieve memory item metrics per scope |
-| **MCP** | `GET` | `/api/v1/mcp/health` | Check status of local MCP server |
-| **MCP** | `GET` | `/api/v1/mcp/tools` | List registered MCP tools and schemas |
-| **LLM** | `GET` | `/api/v1/llm/providers` | Query active LLM provider and available models |
-
-*Detailed request and response schemas are documented in [docs/api/overview.md](docs/api/overview.md).*
+| Verification Suite | Command Summary | Latest Verified Result |
+|---|---|---|
+| **Backend Test Suite (Offline)** | `pytest tests\ -ra --tb=short` *(mock LLM/embeddings, in-memory checkpointer)* | **402 passed, 0 failed, 4 skipped** (`406` collected in `98.93s`) |
+| **Docker & Compose Config Tests** | `pytest tests\test_docker_config.py -v` | **4 passed** (`0.14s`) |
+| **Python Lint & Formatting** | `ruff check src tests` & `ruff format --check src tests` | **Passed** (`exit 0`, `187` files formatted) |
+| **Frontend Unit & Component Suite** | `pnpm typecheck`, `pnpm lint`, `pnpm test` (`vitest run`) | **Passed** (**9 files, 28 tests passed, 0 failed** in `18.14s`) |
+| **Frontend Production Build** | `pnpm build` (`next build`, `output: "standalone"`) | **Passed** (**11/11 routes**, `.next/standalone/server.js` emitted) |
+| **Compose Config Validation** | `docker compose config --quiet` (dev & prod overlay) | **Passed** (`exit 0` dev; `exit 0` prod with required secrets; rejects missing prod secrets with `exit 1`) |
+| **Live Infrastructure Suite *(Opt-in)*** | `PHASE_L_LIVE_INFRA=1 pytest tests/test_phase_l_live_infra.py -v` | **4 skipped by default** (requires live Postgres 16 + Redis 7 test harness; live container stack verified healthy on host) |
 
 ---
 
-## 🚀 Quickstart & Local Setup
+## 10 — Benchmarks and Evaluation
 
-### 1. Prerequisites
-- Python 3.11, 3.12, or 3.13
-- Git
+Reproducible offline benchmark evidence is stored in [benchmarks/results/benchmark_report.json](benchmarks/results/benchmark_report.json) and documented in [docs/development/benchmarks.md](docs/development/benchmarks.md).
 
-### 2. Installation
-```bash
-# Clone repository
-git clone https://github.com/Karthik2509-git/multi-agent-orchestration-platform.git
-cd multi-agent-orchestration-platform
+<details>
+<summary><strong>View benchmark methodology, deterministic metrics, local framework timings &amp; cost projections</strong></summary>
 
-# Create and activate virtual environment
-python -m venv .venv
+1. **Deterministic Hybrid RAG Fixture Evaluation (`N = 10` curated cases @ `K = 5`):**
+   - **Recall@5:** `0.6667` · **Precision@5:** `0.3817` · **MRR:** `0.6333` · **Context-Assertion Overlap:** `0.6673` *(lexical containment proxy, not NLI)*.
+2. **Local Framework Overhead (`N = 30` iterations, `3` warmup, offline, excludes external LLM/network inference):**
+   - Multi-Agent Orchestration: `49.98 ms` mean (`p50: 48.586 ms`, `p99: 68.228 ms`)
+   - Hybrid RAG Retrieval: `2.434 ms` mean (`p50: 2.449 ms`, `p99: 3.82 ms`)
+   - Semantic Memory Search: `7.895 ms` mean (`p50: 7.485 ms`, `p99: 10.622 ms`)
+   - AST Calculator Tool: `0.016 ms` mean (`p50: 0.016 ms`, `p99: 0.018 ms`)
+   - *These local host measurements characterize framework overhead only and are not production SLO claims.*
+3. **Correctness & Isolation Invariants:**
+   - Tool execution budget (`10` calls permitted, `11th` blocked) and `3`-consecutive-failure circuit breaker passed (`100%`).
+   - Cross-scope semantic memory leakage across tested scopes: **`0.0%` leakage rate**.
+4. **Versioned Token-Cost Projections (`1,070` tokens across a 3-turn canonical workload, `MODEL_PRICING_REGISTRY` v`2026-09-01-v1`):**
+   - `gemini/gemini-2.5-flash`: `$0.1298` per 1k runs
+   - `openai/gpt-4o-mini`: `$0.2595` per 1k runs
+   - `groq/llama-3.3-70b-versatile`: `$0.6753` per 1k runs
+   - `openrouter/anthropic/claude-3-5-sonnet`: `$5.85` per 1k runs
 
-# On Linux/macOS:
-source .venv/bin/activate
-# On Windows (PowerShell):
-.venv\Scripts\Activate.ps1
-
-# Install runtime and development dependencies
-pip install --upgrade pip
-pip install -r requirements-dev.txt
-```
-
-### 3. Configure Environment
-```bash
-cp .env.example .env
-```
-By default, configure `.env` for **offline local testing** (`CHECKPOINT_BACKEND=memory`, explicit local dev auth opt-in):
-```ini
-LLM_PROVIDER=mock
-CHECKPOINT_BACKEND=memory
-AUTH_MODE=dev
-AUTH_DEV_BYPASS_ENABLED=true
-RAG_EMBEDDING_PROVIDER=mock
-RAG_PERSIST_DIRECTORY=./data/chroma
-MEMORY_PERSIST_DIRECTORY=./data/chroma_memory
-```
-When `CHECKPOINT_BACKEND=memory`, the platform uses an in-memory `MemorySaver` checkpointer without requiring PostgreSQL. In `APP_ENV=production`, `AUTH_MODE=dev` and `AUTH_DEV_BYPASS_ENABLED=true` are rejected at startup.
-
-### 4. Run the Development Server
-```bash
-python -m uvicorn src.app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-Access the interactive documentation:
-- **Swagger UI**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-- **ReDoc**: [http://127.0.0.1:8000/redoc](http://127.0.0.1:8000/redoc)
+</details>
 
 ---
 
-## 🎬 Canonical Demo
+## 11 — Getting Started
 
-The repository includes a single canonical demonstration script showcasing the platform's major capabilities as a coherent end-to-end engineering walkthrough, while keeping subsystem boundaries explicit rather than artificially coupling unrelated operations into a single execution. It exercises multi-agent coordination, guarded AST tool execution, hybrid RAG retrieval, semantic memory with scope isolation, Human-in-the-Loop approval gating, OpenTelemetry tracing and telemetry attribute redaction, retrieval evaluation metrics, and time-travel execution replay.
+### Prerequisites
+- **Docker path:** Docker Desktop (Compose v2)
+- **Local native path:** Python `3.11+` (`3.12` recommended), Node.js `24+`, `pnpm` (`10+`)
 
-- **Offline & Zero-Cost**: 100% Offline, Deterministic Workflow Verification via the built-in `MockLLMProvider` and mock embeddings (no paid API keys, external networks, or Docker daemon required).
-- **Single Command Execution**:
-  ```bash
-  python scripts/run_demo.py
-  ```
-- **Execution Time**: ~1-2 seconds across all 8 stages with clear pass/fail status.
+### Option A — Full-Stack Docker Compose (Windows PowerShell)
 
-*Detailed scenario architecture, stage explanations, and reproducibility guidelines are documented in [docs/development/canonical-demo.md](docs/development/canonical-demo.md).*
+1. **Create `.env` from [.env.example](.env.example)** *(gitignored — never commit `.env` or bake secrets into images)*:
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+   Configure your provider and local development origin in `.env` (keep `MEMORY_DEFAULT_TTL_SECONDS` commented out unless set to an integer):
+   ```ini
+   LLM_PROVIDER="openrouter"
+   OPENROUTER_API_KEY="<your-openrouter-key>"
+   OPENROUTER_MODEL="openrouter/free"
 
----
+   # Local Docker dev bypass & port 3001 BFF origin
+   AUTH_MODE="dev"
+   AUTH_DEV_BYPASS_ENABLED=true
+   NEXT_PUBLIC_STUDIO_AUTH_HINT="dev"
+   STUDIO_ALLOWED_ORIGINS="http://localhost:3001,http://127.0.0.1:3001"
+   ```
 
-## 🧪 Testing & Verification
-
-The test suite is built for **100% offline determinism** without external network calls or paid API keys.
-
-```bash
-# Run offline test suite
-pytest tests/ -q
-
-# Run live Postgres 16 / Redis 7 / multi-instance integration tests (requires running containers)
-PHASE_L_LIVE_INFRA=1 pytest tests/test_phase_l_live_infra.py -v
-
-# Run code style and format checks
-ruff check .
-ruff format --check .
-```
-
-Verified test suite status:
-- **Offline suite** (`.venv` Python `3.14.3` & Docker `python:3.12-slim` `3.12.16`): **402 passed, 4 skipped** (`test_phase_l_live_infra.py` skipped unless `PHASE_L_LIVE_INFRA=1` is set).
-- **Live infrastructure suite** (`PHASE_L_LIVE_INFRA=1` against PostgreSQL 16 + Redis 7 + two-process Uvicorn): **4 passed** under both `Python 3.12.16` and `Python 3.14.3`.
-
-*Detailed test organization and methodology are documented in [docs/development/testing.md](docs/development/testing.md).*
-
----
-
-## 📊 Benchmarks & Engineering Evidence
-
-The platform provides a standalone benchmark runner executing 100% offline with deterministic evaluation/invariant suites and variable local runtime measurements, producing verifiable engineering evidence without external API calls or inflated marketing metrics:
-
-- **Deterministic Retrieval Evaluation**: Measures hybrid search quality across curated benchmark fixtures (Recall@5: `0.6667`, Precision@5: `0.3817`, MRR: `0.6333`, Context-Assertion Overlap: `0.6673`).
-- **Local Framework Processing Characterization**: In-process runtime latency profiles ($N=30$ iterations) measuring orchestration overhead (~47ms), hybrid RAG (~2.2ms), semantic memory search (~6.5ms), and AST calculator execution (~0.013ms). *Excludes real LLM/network inference; P99 represents an approximate upper-tail observation, not a production SLO.*
-- **Run-Scoped Tool Failure Isolation**: Deterministically verifies execution limits (10 permitted calls, 11th blocked) and consecutive-failure tool disablement (3 errors disable tool; success resets streak).
-- **Deterministic Cross-Scope Memory Isolation Verification**: Verifies zero cross-scope data leakage ($0.0\%$ leakage rate across tested isolation scenarios) under Chroma metadata segregation.
-- **Versioned Token-Cost Projection**: Deterministic token expenditure projections using the versioned pricing registry (`MODEL_PRICING_REGISTRY`) under representative canonical workload assumptions.
-
-```bash
-# Execute Phase H benchmark suite; machine-specific results are written under benchmarks/results/local/
-python -m benchmarks.runners.benchmark_runner --all
-```
-
-*Detailed methodology, statistical interpretations, and claim boundaries are documented in [docs/development/benchmarks.md](docs/development/benchmarks.md) and [docs/operations/performance-benchmarking.md](docs/operations/performance-benchmarking.md) (Phase H latency, concurrency, RAG scaling, and capacity analysis).*
-
----
-
-## 🐳 Deployment & Operations
-
-### Container Architecture
-The full-stack platform is containerized via `docker-compose.yml` (`frontend`, `backend`, `postgres`, `redis`) and hardened for production via `docker-compose.prod.yml`:
-- **Frontend Studio (`frontend/Dockerfile`)**: Node 24-slim multi-stage standalone Next.js build (`UID/GID 10001`), exposing `3000` and proxying all API calls through its same-origin BFF to `http://backend:8000` over `orchestrator_net`.
-- **Backend API (`Dockerfile`)**: Python 3.12-slim non-root container (`UID/GID 10001`) with pre-warmed ONNX `all-MiniLM-L6-v2` cache and `/app/data/chroma` + `/app/data/chroma_memory` backed by named volume `chroma_data`.
-- **PostgreSQL 16 & Redis 7**: Persistent `postgres_data` and `redis_data` volumes bound to `127.0.0.1` in development and isolated inside `orchestrator_net` (`ports: !reset []`) in production alongside `backend`.
-
-### Full-Stack Docker Compose (Windows PowerShell)
-1. **Prerequisites**: Docker Desktop (Linux containers + Compose v2), `.env` copied from `.env.example` (set `LLM_PROVIDER="openrouter"`, `OPENROUTER_API_KEY`, and for local container testing `AUTH_MODE="dev"`, `AUTH_DEV_BYPASS_ENABLED=true`, `NEXT_PUBLIC_STUDIO_AUTH_HINT="dev"`). Never commit `.env` or bake secrets into images.
-2. **Start full stack**:
+2. **Build and start all four services (`frontend`, `backend`, `postgres`, `redis`):**
    ```powershell
    docker compose up -d --build
    ```
-3. **Endpoints**:
-   - **Frontend Studio UI**: `http://127.0.0.1:3000`
-   - **Backend Liveness / Readiness**: `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/api/v1/health`
-4. **Logs, restart & stop**:
+
+3. **Access the running platform:**
+   - **Frontend Studio UI:** [http://127.0.0.1:3001](http://127.0.0.1:3001)
+   - **Backend Readiness Probe:** [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health)
+   - **Backend OpenAPI Docs *(non-prod)*:** [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
+   - **Host DB / Cache Ports:** PostgreSQL `127.0.0.1:5432`, Redis `127.0.0.1:6380` *(internal container port remains `6379`)*
+
+4. **Logs, restart & clean shutdown (preserving `postgres_data`, `redis_data`, and `chroma_data`):**
    ```powershell
    docker compose logs -f frontend backend
    docker compose restart frontend backend
-   docker compose down        # preserves postgres_data, redis_data, and chroma_data
+   docker compose down
    ```
-5. **Production overlay**: Requires strong runtime `POSTGRES_PASSWORD`, `CORS_ORIGINS`, `STUDIO_ALLOWED_ORIGINS`, `AUTH_MODE="jwt"` (`JWT_SECRET_KEY` ≥ 32 chars or `JWT_PUBLIC_KEY`) or `AUTH_MODE="oidc"` (`OIDC_ISSUER` + `OIDC_AUDIENCE`), `AUTH_DEV_BYPASS_ENABLED=false`, and real LLM/embedding credentials (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`). Cloud deployment (e.g., Azure Container Apps / AKS, TLS termination, external IdP) is **not** provisioned here.
 
-### Deployment Verification Script
-To verify an active deployment end-to-end:
-```bash
-python scripts/verify_deployment.py --base-url http://127.0.0.1:8000
+### Option B — Local Native Processes Without Docker (Offline Mock or OpenRouter)
+
+```powershell
+# 1. Python virtual environment & dependencies
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+
+# 2. Run FastAPI backend (port 8000) in offline mock mode
+$env:LLM_PROVIDER="mock"; $env:RAG_EMBEDDING_PROVIDER="mock"; $env:CHECKPOINT_BACKEND="memory"
+$env:AUTH_MODE="dev"; $env:AUTH_DEV_BYPASS_ENABLED="true"; $env:REDIS_URL=""
+.\.venv\Scripts\python.exe -m uvicorn --app-dir src app.main:app --host 127.0.0.1 --port 8000
+
+# 3. In a second terminal, run Next.js frontend (port 3000)
+Set-Location frontend
+pnpm install --frozen-lockfile
+$env:FASTAPI_INTERNAL_URL="http://127.0.0.1:8000"; $env:NEXT_PUBLIC_STUDIO_AUTH_HINT="dev"
+pnpm dev
 ```
-This script exercises:
-1. Liveness (`GET /health`)
-2. Readiness (`GET /api/v1/health`)
-3. RAG Ingestion & Query
-4. Semantic Memory Storage & Search
-5. Multi-Agent Orchestration Execution
 
-*Detailed operational guidelines and honest verification boundaries are documented in [docs/operations/deployment.md](docs/operations/deployment.md).*
+<details>
+<summary><strong>Production Compose overlay requirements (<code>docker-compose.prod.yml</code>)</strong></summary>
 
----
+Running `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` removes host ports (`ports: !reset []`) from `backend`, `postgres`, and `redis`, enforces `APP_ENV=production`, `AUTH_DEV_BYPASS_ENABLED=false`, `ALLOW_DEV_TOKEN_BINDING=false`, and `TELEMETRY_RECORD_PAYLOADS=false`, and requires non-empty runtime values for:
+- `POSTGRES_PASSWORD` (rejects `postgres_dev_password` / `changeme_in_production`)
+- `CORS_ORIGINS` (rejects `"*"`) and `STUDIO_ALLOWED_ORIGINS`
+- `AUTH_MODE="jwt"` with `JWT_SECRET_KEY` (≥ 32 chars) or `JWT_PUBLIC_KEY`, **or** `AUTH_MODE="oidc"` with `OIDC_ISSUER` and `OIDC_AUDIENCE`
+- Real active LLM credentials (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENAI_API_KEY`)
 
-## ⚠️ Known Limitations & External Prerequisites
-
-To ensure complete engineering transparency:
-
-1. **External Infrastructure & Environment Prerequisites**: Live Docker runtime, named-volume restart persistence, PostgreSQL 16 (`15432`), Redis 7 (`16379`), cross-process Uvicorn revocation/rate limiting, and Python `3.12.16` container test execution (`402` offline + `4` live tests) passed in Phase L. Remaining external deployment prerequisites are external cloud OIDC IdP / BFF integration (`OVR-04`), cloud ALB/API Gateway/WAF edge throttling (`OVR-06`), external OTLP collector export (`OVR-07` — not implemented), live paid LLM API keys (`OVR-09`), and host Windows WDAC exception / Linux benchmark re-run under Python `3.12` (`OVR-10`). See [outstanding-verification-register.md](docs/operations/outstanding-verification-register.md).
-2. **Telemetry Scope**: `TELEMETRY_EXPORTER` supports `memory | console | none`; external OTLP collector export (`OVR-07`) is not implemented.
-3. **LLM Evaluation Judge**: The automated evaluation framework includes heuristic metrics and an optional LLM-as-a-judge component; the judge is invoked on-demand and is not run on live user traffic.
-4. **Token Cost Modeling**: Token cost estimates are calculated from versioned pricing tables and rely on provider token reporting accuracy; mock providers do not fabricate token counts.
-5. **Redis Role**: Redis 7 backs distributed JWT revocation and tiered rate limiting (`RedisSecurityStore` when `SECURITY_STORAGE_BACKEND=auto|redis`), while `/api/v1/health` reports `"redis": "non_critical"` for core app boot/readiness compatibility.
-6. **Authentication & Security Scope**: Fail-closed JWT/OIDC authentication, `Admin`/`Operator` RBAC, tenant/owner resource isolation, SHA-256 `jti` revocation (`POST /api/v1/auth/revoke`), and trusted-proxy tiered API rate limiting (`429`/`503`) are implemented and live-verified against Redis 7 & PostgreSQL 16; external IdP and edge WAF remain external prerequisites.
-7. **Web Frontend Scope**: The `frontend/` workspace provides the Next.js App Router Studio UI and same-origin BFF proxy (`/`, `/approvals`, `/knowledge`, `/capabilities`, `/telemetry`) backed by the FastAPI REST API (offline-first with live provider compatibility; no separate SSE/WebSocket streaming channel).
-8. **Replay Determinism**: When replaying threads with live external LLMs, completions are subject to model nondeterminism unless inputs and tool results are explicitly mocked.
-9. **Security Scope**: Structural guardrails (SSRF DNS pinning & IP filters, AST calculators, call budgets, payload caps) contain execution blasts but do not provide semantic prompt-injection classification.
+</details>
 
 ---
 
-## 🔒 Project Closure & Maintenance Scope
+## 12 — Repository Structure
 
-The engineering roadmap is **formally closed** following Phase M final acceptance verification:
-
-- **Final Acceptance Decision:** See [Final Project Acceptance Report](docs/operations/final-project-acceptance-report.md).
-- **Post-Closure Maintenance Record:** Non-blocking enhancements and external deployment items are tracked in [Maintenance Backlog](docs/operations/maintenance-backlog.md) (no active feature phases remain).
+```text
+multi-agent-orchestration-platform/
+├── .env.example                 # Root environment template (backend + Compose interpolation)
+├── Dockerfile                   # Backend multi-stage Python 3.12-slim non-root container
+├── docker-compose.yml           # Local full-stack orchestration (frontend, backend, postgres, redis)
+├── docker-compose.prod.yml      # Production Compose hardening overlay
+├── pyproject.toml               # Python metadata, pytest markers, and Ruff config
+├── requirements.txt             # Runtime Python dependencies
+├── requirements-dev.txt         # Dev & test Python dependencies
+├── frontend/                    # Next.js 16 Studio UI & same-origin BFF
+│   ├── Dockerfile               # Node 24-slim multi-stage standalone runtime container
+│   ├── .env.example             # Frontend BFF non-secret environment template
+│   ├── next.config.ts           # Next.js standalone build configuration
+│   └── src/
+│       ├── app/(studio)/        # App Router pages (/workspace, /approvals, /knowledge, /capabilities, /telemetry)
+│       ├── app/api/             # Same-origin BFF proxy (/api/proxy/[...path]) & HTTPOnly cookie handlers
+│       ├── components/          # Workspace panels, React Flow graph, HITL, RAG, capabilities & telemetry UI
+│       └── lib/                 # Zod API schemas, telemetry client, server CSRF/origin validation
+├── src/app/                     # FastAPI backend domain packages
+│   ├── agents/                  # Supervisor, Research, Data, Code, Final & ToolCallingAgent
+│   ├── api/v1/endpoints/        # 22 unique URI paths / 25 REST operations
+│   ├── auth/ & security/        # JWT/OIDC verification, RBAC, ownership, SHA-256 revocation & rate limits
+│   ├── core/                    # Typed Pydantic Settings & redacting JSON/structured logging
+│   ├── hitl/                    # Escalation policies & LangGraph interrupt/resume service
+│   ├── llm/                     # Provider factory & OpenRouter, Gemini, Groq, OpenAI, Mock adapters
+│   ├── mcp/                     # FastMCP server, client & ToolRegistry adapter
+│   ├── memory/                  # PostgreSQL checkpointer & scoped Chroma semantic memory
+│   ├── observability/           # OpenTelemetry tracing, bounded metrics & token pricing registry
+│   ├── orchestration/           # LangGraph StateGraph builder & node wiring
+│   ├── rag/                     # Document loaders, chunking, ONNX/OpenAI/Mock embeddings & Hybrid RRF
+│   ├── replay/                  # Checkpoint fork & state override engine
+│   └── tools/                   # Guarded ToolRegistry, AST calculator, SSRF HTTP tool & KnowledgeSearch
+├── benchmarks/                  # Offline RAG evaluation, latency & invariant benchmark suite
+├── demo/data/                   # Canonical offline demo fixtures
+├── docs/                        # Architecture, ADRs (001–005), API reference, ops reports & assets
+├── scripts/                     # Canonical demo runner, deployment verifier & host infra checks
+└── tests/                       # 406 backend Pytest cases (402 offline + 4 opt-in live-infra)
+```
 
 ---
 
-## 📚 Complete Documentation Index
+## 13 — Documentation
 
-For detailed guides, please explore the `docs/` package:
+| Area | Document | Description |
+|---|---|---|
+| **Index** | [Documentation Home](docs/README.md) | Complete engineering documentation navigation |
+| **Architecture** | [System Architecture](docs/architecture/system-architecture.md) · [Overview](docs/architecture/overview.md) · [Runtime Flow](docs/architecture/runtime-flow.md) · [Component Map](docs/architecture/component-map.md) · [Diagrams](docs/architecture/diagrams.md) | Code-grounded architecture, sequence diagrams, and state flows |
+| **Decisions** | [ADR 001](docs/decisions/001-langgraph-orchestration.md) · [ADR 002](docs/decisions/002-mcp-tool-architecture.md) · [ADR 003](docs/decisions/003-hybrid-rag.md) · [ADR 004](docs/decisions/004-memory-and-hitl.md) · [ADR 005](docs/decisions/005-observability-and-replay.md) | Architectural choices and trade-offs across orchestration, MCP, RAG, HITL, and OTel |
+| **API Spec** | [Authoritative API Reference](docs/api/api-reference.md) · [API Overview](docs/api/overview.md) | Endpoints, auth boundaries, schemas, and correlation headers |
+| **Development** | [Local Setup](docs/development/setup.md) · [Configuration Reference](docs/development/configuration.md) · [Testing Strategy](docs/development/testing.md) · [Canonical Demo](docs/development/canonical-demo.md) · [Benchmarks](docs/development/benchmarks.md) | Environment setup, LLM provider configuration, tests, and benchmarks |
+| **Operations** | [Deployment & Compose](docs/operations/deployment.md) · [Health & Readiness](docs/operations/health-and-readiness.md) · [Troubleshooting](docs/operations/troubleshooting.md) · [Outstanding Register](docs/operations/outstanding-verification-register.md) · [Acceptance Report](docs/operations/final-project-acceptance-report.md) | Container operations, self-healing readiness, diagnostics, and closure status |
+| **Security** | [Security Model](docs/security/security-model.md) · [Security Review & Threat Model](docs/security/security-review.md) | Threat model, SSRF pinning, auth/RBAC, rate limits, and redaction |
 
-- [Final Project Acceptance Report (Phase M)](docs/operations/final-project-acceptance-report.md)
-- [Post-Closure Maintenance Backlog](docs/operations/maintenance-backlog.md)
-- [Outstanding Verification Register (Phases B–M)](docs/operations/outstanding-verification-register.md)
-- [System Architecture (Reconstructed from Code)](docs/architecture/system-architecture.md)
-- [System Architecture Overview](docs/architecture/overview.md)
-- [Runtime Execution Flow & Alternate Branches](docs/architecture/runtime-flow.md)
-- [Component & Subsystem Map](docs/architecture/component-map.md)
-- [Architecture & Sequence Diagrams](docs/architecture/diagrams.md)
-- [REST API Reference (Authoritative)](docs/api/api-reference.md)
-- [REST API Overview](docs/api/overview.md)
-- [Local Development Setup](docs/development/setup.md)
-- [Configuration Reference](docs/development/configuration.md)
-- [Testing Strategy & Verification](docs/development/testing.md)
-- [Platform Benchmarks & Engineering Evidence](docs/development/benchmarks.md)
-- [Performance Benchmarking & Capacity Analysis](docs/operations/performance-benchmarking.md)
-- [Canonical Demo & Walkthrough Guide](docs/development/canonical-demo.md)
-- [Deployment & Infrastructure Operations](docs/operations/deployment.md)
-- [Health & Self-Healing Readiness Probes](docs/operations/health-and-readiness.md)
-- [Phase I–L Infrastructure & Security Verification Reports](docs/operations/phase-l-infrastructure-integration-report.md)
-- [Operational Troubleshooting Guide](docs/operations/troubleshooting.md)
-- [Platform Security Model](docs/security/security-model.md)
-- [Security Review & Threat Architecture](docs/security/security-review.md)
-- [Architectural Decision Records (ADRs 001–005)](docs/decisions/)
+---
+
+## 14 — Security and Limitations
+
+1. **Production Identity & Cloud Provisioning:** `APP_ENV=production` fails closed unless strong `POSTGRES_PASSWORD`, explicit `CORS_ORIGINS` / `STUDIO_ALLOWED_ORIGINS`, and valid `jwt` (`JWT_SECRET_KEY >= 32` or `JWT_PUBLIC_KEY`) or `oidc` (`OIDC_ISSUER` + `OIDC_AUDIENCE`) settings are supplied. External OIDC IdP provisioning, TLS ingress/WAF, and cloud target deployment (e.g., Azure Container Apps / AKS) remain external deployment prerequisites.
+2. **Telemetry Export Boundary:** `TELEMETRY_EXPORTER` supports `memory | console | none`; external OTLP collector forwarding is not wired by default (`OVR-07`), and `TelemetryWorkspace` displays browser-captured HTTP telemetry rather than raw server-side OTel spans.
+3. **LLM Nondeterminism & Single-Pass Specialist Hops:** Live external LLM calls (`openrouter`, `gemini`, `groq`, `openai`) introduce upstream rate-limit and output variability unless replayed with mocked tool overrides. Within `StateGraph`, each specialist (`research`, `data`, `code`) executes one LLM pass and appends tool outputs for `FinalAgent` synthesis, whereas `POST /api/v1/agent/run` (`ToolCallingAgent`) iterates up to `AGENT_MAX_ITERATIONS` (`5`).
+4. **Prompt-Injection Boundary:** Structural controls (AST math parsing, DNS/IP SSRF allowlisting, payload caps, 10-call budgets, RBAC `tool:sensitive` / `mcp:execute` checks) limit execution blast radius but do not run a separate prompt-injection classifier model.
+
+---
+
+## 15 — Engineering Takeaways
+
+- **State Machines over Ad-Hoc Loops:** Enforcing typed state transitions, step budgets, and checkpointed interrupts via LangGraph turns agent orchestration into debuggable, replayable infrastructure.
+- **Same-Origin BFF Isolation:** Terminating browser mutations at Next.js with strict `Origin` / `Sec-Fetch-Site` validation and HTTPOnly cookies keeps LLM keys and backend internals off the client surface.
+- **Honest Verification Boundaries:** Separating offline deterministic fixture tests (`402` backend + `28` frontend) from host-specific latency benchmarks and external cloud prerequisites establishes verifiable confidence without inflated claims.
+
+---
+
+## 16 — Project Information
+
+- **Repository:** [https://github.com/Karthik2509-git/multi-agent-orchestration-platform](https://github.com/Karthik2509-git/multi-agent-orchestration-platform)
+- **Author:** Karthik V ([pyproject.toml](pyproject.toml))
+- **Active Development Branch:** `feature/final-verification-deployment-readiness`
+
+---
+
+<div align="center">
+<sub>Built with FastAPI, LangGraph, Next.js 16, PostgreSQL 16, ChromaDB, Redis 7, MCP, and OpenTelemetry.</sub>
+</div>
