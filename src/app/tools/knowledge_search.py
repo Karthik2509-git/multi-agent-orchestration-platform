@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 from src.app.core.logging import get_logger
 from src.app.rag.service import RAGService, get_rag_service
 from src.app.tools.base import BaseTool, ToolResult
+from src.app.tools.execution_context import get_current_tool_context
 
 logger = get_logger(__name__)
 
@@ -66,9 +67,16 @@ class KnowledgeSearchTool(BaseTool):
         strategy = kwargs.get("strategy", "rrf")
 
         try:
+            active_ctx = get_current_tool_context()
+            scoped_filter = (
+                dict(active_ctx.resource_filter)
+                if active_ctx and active_ctx.resource_filter
+                else None
+            )
             results = await self.rag_service.retrieve(
                 query=str(query),
                 top_k=top_k,
+                filter_metadata=scoped_filter,
                 strategy=strategy,
             )
 

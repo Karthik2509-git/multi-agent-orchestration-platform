@@ -106,6 +106,8 @@ async def run_canonical_demo(verbose: bool = False) -> int:
         telemetry_enabled=True,
         telemetry_exporter="memory",
         telemetry_record_payloads=False,
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
 
     telemetry_mgr = get_telemetry_manager()

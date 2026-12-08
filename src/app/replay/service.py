@@ -1,7 +1,7 @@
 """Developer Execution Fork / Replay service."""
 
 import time
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -52,6 +52,9 @@ class ReplayService:
         calculator: Optional[CalculatorTool] = None,
         memory_service: Optional[MemoryService] = None,
         hitl_policy: Optional[EscalationPolicy] = None,
+        user_permissions: Optional[List[str]] = None,
+        enforce_permissions: bool = False,
+        extra_metadata: Optional[Dict[str, Any]] = None,
     ) -> ReplayResult:
         """Create a new execution fork from a prior checkpoint with explicitly applied
         modifications.
@@ -120,7 +123,15 @@ class ReplayService:
                 )
 
         # 4. Tool Registry / Mock Tool resolution
-        base_registry = tool_registry or self.tool_registry or ToolRegistry()
+        from src.app.services.agent_service import build_default_tool_registry
+
+        base_registry = (
+            tool_registry or self.tool_registry or build_default_tool_registry(self.settings)
+        )
+        if http_tool is not None:
+            base_registry.register(http_tool)
+        if calculator is not None:
+            base_registry.register(calculator)
         mock_tools = modifications.mock_tool_results if modifications else None
         effective_registry = base_registry.fork(mock_tool_results=mock_tools)
 
@@ -137,6 +148,8 @@ class ReplayService:
             "replay_thread_id": fork_thread_id,
             "applied_modifications": applied_mods_dict,
         }
+        if extra_metadata:
+            fork_metadata.update(extra_metadata)
 
         if modifications and modifications.supervisor_route_override:
             fork_metadata["supervisor_route_override"] = modifications.supervisor_route_override
@@ -167,6 +180,8 @@ class ReplayService:
                     hitl_policy=hitl_policy,
                     extra_metadata=fork_metadata,
                     tool_registry=effective_registry,
+                    user_permissions=user_permissions,
+                    enforce_permissions=enforce_permissions,
                 )
 
                 elapsed = round(time.perf_counter() - start_time, 3)

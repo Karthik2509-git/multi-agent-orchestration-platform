@@ -74,10 +74,21 @@ def build_orchestration_graph(
                 attributes={"scope_id": scope_id, "top_k": 3},
             ) as span:
                 try:
+                    mem_filter: Dict[str, Any] = {}
+                    owner_id = metadata.get("owner_id")
+                    tenant_id = metadata.get("tenant_id")
+                    is_admin = bool(metadata.get("is_admin", True))
+                    auth_method = str(metadata.get("auth_method", "dev"))
+                    if not is_admin and owner_id:
+                        mem_filter["owner_id"] = owner_id
+                    if auth_method != "dev" and tenant_id:
+                        mem_filter["tenant_id"] = tenant_id
+
                     results = await memory_service.search_memories(
                         query=task,
                         scope_id=scope_id,
                         top_k=3,
+                        filter_metadata=mem_filter or None,
                     )
                     if results:
                         for r in results:
@@ -208,12 +219,14 @@ def build_orchestration_graph(
             }
 
             # Pause graph execution and wait for Command(resume=...)
+            from src.app.observability import categorize_hitl_reason
+
             async with trace_span(
                 "hitl.interrupt",
                 attributes={
                     "interrupt_id": interrupt_payload["interrupt_id"],
                     "approval_level": level.value,
-                    "reason_category": reason[:80],
+                    "reason_category": categorize_hitl_reason(reason),
                     "status": "interrupted",
                 },
             ):
@@ -454,6 +467,8 @@ def build_orchestration_graph(
                                 final_answer=final_answer,
                                 agent_results=state.get("agent_results"),
                                 scope_id=scope_id,
+                                owner_id=metadata.get("owner_id"),
+                                tenant_id=metadata.get("tenant_id"),
                             )
                         except Exception as e:
                             logger.warning("Post-task memory extraction failed: %s", e)

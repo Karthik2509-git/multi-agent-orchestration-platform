@@ -15,6 +15,7 @@ memory_id, document_id, chunk_id, request_id, user_ids, prompt/task text,
 raw errors, URLs) are NEVER permitted as metric dimensions.
 """
 
+import asyncio
 from typing import Any, Optional
 
 from src.app.core.logging import get_logger
@@ -24,20 +25,22 @@ from src.app.observability.telemetry import get_meter, get_telemetry_manager
 logger = get_logger(__name__)
 
 # Controlled dimension domains
-ALLOWED_ORCHESTRATION_STATUSES = {"completed", "interrupted", "error"}
+ALLOWED_ORCHESTRATION_STATUSES = {"completed", "interrupted", "error", "cancelled"}
 ALLOWED_ORCHESTRATION_ERROR_CATEGORIES = {
     "guardrail_rejection",
     "timeout",
+    "cancelled",
     "unhandled_exception",
     "provider_error",
     "tool_error",
     "other",
 }
 
-ALLOWED_AGENT_NAMES = {"research", "data", "code", "final"}
-ALLOWED_AGENT_STATUSES = {"success", "error"}
+ALLOWED_AGENT_NAMES = {"research", "data", "code", "final", "tool_calling"}
+ALLOWED_AGENT_STATUSES = {"success", "error", "cancelled"}
 ALLOWED_AGENT_ERROR_CATEGORIES = {
     "timeout",
+    "cancelled",
     "validation_error",
     "execution_error",
     "provider_error",
@@ -52,6 +55,8 @@ ALLOWED_TOOL_TYPES = {"native", "mcp"}
 ALLOWED_TOOL_STATUSES = {"success", "error"}
 ALLOWED_TOOL_ERROR_CATEGORIES = {
     "timeout",
+    "cancelled",
+    "authorization_error",
     "validation_error",
     "execution_error",
     "budget_exceeded",
@@ -59,7 +64,15 @@ ALLOWED_TOOL_ERROR_CATEGORIES = {
     "other",
 }
 
-ALLOWED_RAG_STRATEGIES = {"hybrid", "dense", "sparse"}
+ALLOWED_RAG_STRATEGIES = {
+    "hybrid",
+    "dense",
+    "sparse",
+    "rrf",
+    "weighted",
+    "semantic",
+    "bm25",
+}
 ALLOWED_RAG_STATUSES = {"success", "error"}
 
 ALLOWED_MEMORY_STATUSES = {"success", "error"}
@@ -74,6 +87,12 @@ ALLOWED_HITL_REASONS = {
     "other",
 }
 ALLOWED_HITL_DECISIONS = {"approve", "reject", "modify", "take_over"}
+
+ALLOWED_REVOCATION_OUTCOMES = {"allowed", "revoked", "error", "skipped"}
+ALLOWED_RATE_LIMIT_OUTCOMES = {"allowed", "rejected", "error"}
+ALLOWED_RATE_LIMIT_TIERS = {"global", "orchestration", "upload", "auth"}
+ALLOWED_SECURITY_BACKENDS = {"redis", "postgres", "memory", "unknown"}
+ALLOWED_SECURITY_OPS = {"revocation_check", "revocation_write", "rate_limit"}
 
 
 class _MetricsRegistry:
@@ -206,6 +225,23 @@ class _MetricsRegistry:
             unit="s",
         )
 
+        # 8. Security Hardening Metrics (Phase K)
+        self.auth_revocation_checks = current_meter.create_counter(
+            name="auth_revocation_checks",
+            description="Total token revocation checks by bounded outcome",
+            unit="1",
+        )
+        self.api_rate_limit_decisions = current_meter.create_counter(
+            name="api_rate_limit_decisions",
+            description="Total API rate-limit evaluations by tier and outcome",
+            unit="1",
+        )
+        self.security_storage_errors = current_meter.create_counter(
+            name="security_storage_errors",
+            description="Total security storage backend errors by backend and operation",
+            unit="1",
+        )
+
     def get(self) -> "_MetricsRegistry":
         current_meter = get_meter()
         if self._meter is not current_meter:
@@ -219,6 +255,13 @@ _registry = _MetricsRegistry()
 # Error and reason category normalization helpers
 def categorize_orchestration_error(error: Any) -> str:
     """Map error into controlled orchestration error categories."""
+    if (
+        isinstance(error, asyncio.CancelledError)
+        or isinstance(getattr(error, "__cause__", None), asyncio.CancelledError)
+        or str(error).lower() == "cancelled"
+        or "cancelled" in type(error).__name__.lower()
+    ):
+        return "cancelled"
     msg = str(error).lower()
     if isinstance(error, TimeoutError) or "timeout" in msg:
         return "timeout"
@@ -235,6 +278,8 @@ def categorize_orchestration_error(error: Any) -> str:
 
 def categorize_agent_error(error: Any) -> str:
     """Map error into controlled agent error categories."""
+    if isinstance(error, asyncio.CancelledError) or str(error).lower() == "cancelled":
+        return "cancelled"
     msg = str(error).lower()
     if isinstance(error, TimeoutError) or "timeout" in msg:
         return "timeout"
@@ -249,7 +294,11 @@ def categorize_agent_error(error: Any) -> str:
 
 def categorize_tool_error(error: Any) -> str:
     """Map error into controlled tool error categories."""
+    if isinstance(error, asyncio.CancelledError) or str(error).lower() == "cancelled":
+        return "cancelled"
     msg = str(error).lower()
+    if "authorization" in msg or "unauthorized" in msg or "forbidden" in msg or "permission" in msg:
+        return "authorization_error"
     if "budget" in msg:
         return "budget_exceeded"
     if "disabled" in msg:
@@ -593,3 +642,38 @@ def record_hitl_approval_latency(decision: str, duration_seconds: float) -> None
         )
     except Exception as e:
         logger.warning("Failed to record hitl_approval_latency metric: %s", e)
+
+
+def record_revocation_check(outcome: str) -> None:
+    """Record a JWT/OIDC token revocation check using bounded outcome labels."""
+    try:
+        if not get_telemetry_manager().is_enabled:
+            return
+        out = outcome if outcome in ALLOWED_REVOCATION_OUTCOMES else "error"
+        _registry.get().auth_revocation_checks.add(1, {"outcome": out})
+    except Exception as e:
+        logger.warning("Failed to record auth_revocation_checks metric: %s", e)
+
+
+def record_rate_limit_decision(tier: str, outcome: str) -> None:
+    """Record an API rate-limit decision using bounded tier and outcome labels."""
+    try:
+        if not get_telemetry_manager().is_enabled:
+            return
+        t = tier if tier in ALLOWED_RATE_LIMIT_TIERS else "global"
+        out = outcome if outcome in ALLOWED_RATE_LIMIT_OUTCOMES else "error"
+        _registry.get().api_rate_limit_decisions.add(1, {"tier": t, "outcome": out})
+    except Exception as e:
+        logger.warning("Failed to record api_rate_limit_decisions metric: %s", e)
+
+
+def record_security_storage_error(backend: str, operation: str) -> None:
+    """Record a security storage error using bounded backend and operation labels."""
+    try:
+        if not get_telemetry_manager().is_enabled:
+            return
+        b = backend if backend in ALLOWED_SECURITY_BACKENDS else "unknown"
+        op = operation if operation in ALLOWED_SECURITY_OPS else "rate_limit"
+        _registry.get().security_storage_errors.add(1, {"backend": b, "operation": op})
+    except Exception as e:
+        logger.warning("Failed to record security_storage_errors metric: %s", e)

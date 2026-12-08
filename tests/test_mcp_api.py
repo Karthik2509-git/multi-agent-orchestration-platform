@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from src.app.core.config import Settings
+from src.app.core.config import Settings, get_settings
 from src.app.main import create_app
 from src.app.services.mcp_service import MCPService, get_mcp_service, reset_mcp_service
 
@@ -36,12 +36,15 @@ async def test_mcp_endpoints_enabled() -> None:
         mcp_local_server_enabled=True,
         mcp_local_server_name="local",
         mcp_allowed_tools=["mcp.local.calculator", "mcp.local.text_stats"],
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
     service = MCPService(settings=settings)
     await service.initialize()
 
     # Create app with custom settings override
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_mcp_service] = lambda: service
 
     with TestClient(app) as test_client:

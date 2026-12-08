@@ -24,6 +24,7 @@ class BaseTool(ABC):
     name: str
     description: str
     parameters_schema: Dict[str, Any]
+    requires_sensitive_permission: bool = False
 
     @abstractmethod
     async def execute(self, **kwargs: Any) -> ToolResult:

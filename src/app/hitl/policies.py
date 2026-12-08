@@ -13,9 +13,11 @@ class EscalationPolicy:
         confidence_threshold: float = 0.65,
         max_retries: int = 2,
         sensitive_actions: Optional[List[str]] = None,
+        enabled: bool = True,
     ):
         self.confidence_threshold = confidence_threshold
         self.max_retries = max_retries
+        self.enabled = enabled
         self.sensitive_actions = sensitive_actions or [
             "financial_transaction",
             "data_deletion",
@@ -32,6 +34,9 @@ class EscalationPolicy:
         confidence: Optional[float] = None,
     ) -> Tuple[bool, str, ApprovalLevel]:
         """Evaluate escalation rules and return (should_escalate, reason, level)."""
+        if not self.enabled:
+            return False, "", ApprovalLevel.NOTIFY
+
         details = action_details or {}
         metadata = state_metadata or {}
 

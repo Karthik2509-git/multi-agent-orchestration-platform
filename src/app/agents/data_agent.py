@@ -61,35 +61,44 @@ class DataAgent(BaseSpecializedAgent):
         ]
 
         try:
+            tools = (
+                self.registry.get_schemas()
+                if self.registry and self.registry.list_tools()
+                else [self.calculator.to_openai_schema()]
+            )
             response = await self.provider.generate(
                 messages=messages,
-                tools=[self.calculator.to_openai_schema()],
+                tools=tools if tools else None,
             )
 
-            # If model requested a calculation tool call, execute it safely
+            # Execute any requested tool calls (calculator, knowledge_search, MCP, etc.)
             calc_summary = []
+            other_tool_summary = []
             if response.tool_calls:
+                context = state.get("tool_execution_context")
                 for tc in response.tool_calls:
+                    t_res = await self.registry.execute(
+                        tc.name,
+                        tc.arguments,
+                        context=context,
+                    )
                     if tc.name == "calculator":
-                        context = state.get("tool_execution_context")
-                        calc_res = await self.registry.execute(
-                            tc.name,
-                            tc.arguments,
-                            context=context,
-                        )
                         val = (
-                            calc_res.data.get("result")
-                            if isinstance(calc_res.data, dict)
-                            else calc_res.data
+                            t_res.data.get("result") if isinstance(t_res.data, dict) else t_res.data
                         )
-                        outcome = val if calc_res.success else calc_res.error
+                        outcome = val if t_res.success else t_res.error
                         calc_summary.append(
                             f"Evaluated {tc.arguments.get('expression')}: {outcome}"
                         )
+                    else:
+                        outcome = t_res.data if t_res.success else t_res.error
+                        other_tool_summary.append(f"Tool {tc.name}: {outcome}")
 
             output_parts = []
             if calc_summary:
                 output_parts.append("Calculations:\n" + "\n".join(calc_summary))
+            if other_tool_summary:
+                output_parts.append("Tool outputs:\n" + "\n".join(other_tool_summary))
             if response.content:
                 output_parts.append(response.content)
 
@@ -98,7 +107,10 @@ class DataAgent(BaseSpecializedAgent):
                 agent=self.name,
                 status="success",
                 result=final_text,
-                metadata={"calculations_performed": len(calc_summary)},
+                metadata={
+                    "calculations_performed": len(calc_summary),
+                    "tool_calls_executed": len(calc_summary) + len(other_tool_summary),
+                },
             )
         except Exception as e:
             logger.error("DataAgent encountered error: %s", str(e))

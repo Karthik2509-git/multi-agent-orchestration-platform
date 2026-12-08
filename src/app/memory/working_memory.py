@@ -1,5 +1,6 @@
 """Working memory and LangGraph checkpointer factory."""
 
+import asyncio
 import sys
 from typing import Any, Optional
 
@@ -13,17 +14,34 @@ logger = get_logger(__name__)
 
 _global_checkpointer: Optional[BaseCheckpointSaver] = None
 _global_pool: Optional[Any] = None
-_init_lock: Optional[Any] = None
+_init_lock: Optional[asyncio.Lock] = None
+_init_lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
-def _get_init_lock() -> Any:
-    """Return an asyncio.Lock tied to the active event loop for concurrency-safe initialization."""
-    global _init_lock
-    if _init_lock is None:
-        import asyncio
+def _get_init_lock() -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the active event loop for concurrency-safe init."""
+    global _init_lock, _init_lock_loop
+    try:
+        current_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        current_loop = None
 
+    if _init_lock is None or (current_loop is not None and _init_lock_loop is not current_loop):
         _init_lock = asyncio.Lock()
+        _init_lock_loop = current_loop
     return _init_lock
+
+
+def normalize_postgres_dsn(db_url: str) -> str:
+    """Normalize SQLAlchemy-style PostgreSQL DSNs to psycopg libpq URIs."""
+    cleaned = (db_url or "").strip()
+    if not cleaned:
+        raise ValueError("DATABASE_URL cannot be empty when checkpoint_backend='postgres'.")
+    if cleaned.startswith("postgresql+asyncpg://"):
+        return "postgresql://" + cleaned[len("postgresql+asyncpg://") :]
+    if cleaned.startswith("postgres://"):
+        return "postgresql://" + cleaned[len("postgres://") :]
+    return cleaned
 
 
 async def init_checkpointer(
@@ -48,8 +66,6 @@ async def init_checkpointer(
 
         # On Windows, ensure selector event loop policy if needed for async psycopg
         if sys.platform == "win32":
-            import asyncio
-
             try:
                 if not isinstance(
                     asyncio.get_event_loop_policy(),
@@ -59,10 +75,7 @@ async def init_checkpointer(
             except Exception as loop_err:
                 logger.debug("Windows event loop policy note: %s", loop_err)
 
-        # Construct connection string from PostgreSQL settings
-        db_url = app_settings.database_url
-        if db_url.startswith("postgresql+asyncpg://"):
-            db_url = db_url.replace("postgresql+asyncpg://", "postgresql://")
+        db_url = normalize_postgres_dsn(app_settings.database_url)
 
         pool = AsyncConnectionPool(
             conninfo=db_url,
@@ -80,10 +93,7 @@ async def init_checkpointer(
         _global_checkpointer = checkpointer
         return checkpointer
     except Exception as e:
-        logger.error(
-            "Failed to initialize PostgreSQL checkpointer: %s",
-            e,
-        )
+        logger.error("Failed to initialize PostgreSQL checkpointer: %s", e)
         if pool is not None:
             try:
                 await pool.close()
@@ -96,7 +106,7 @@ async def init_checkpointer(
 
 async def close_checkpointer() -> None:
     """Close connection pool and release resources on application shutdown."""
-    global _global_checkpointer, _global_pool, _init_lock
+    global _global_checkpointer, _global_pool, _init_lock, _init_lock_loop
     if _global_pool is not None:
         try:
             logger.info("Closing PostgreSQL checkpointer connection pool.")
@@ -107,6 +117,7 @@ async def close_checkpointer() -> None:
             _global_pool = None
     _global_checkpointer = None
     _init_lock = None
+    _init_lock_loop = None
 
 
 async def get_checkpointer(
@@ -123,15 +134,20 @@ async def get_checkpointer(
     if _global_checkpointer is not None:
         return _global_checkpointer
 
-    return await init_checkpointer(app_settings)
+    lock = _get_init_lock()
+    async with lock:
+        if _global_checkpointer is not None:
+            return _global_checkpointer
+        return await init_checkpointer(app_settings)
 
 
 def reset_checkpointer() -> None:
     """Reset the global checkpointer instance (primarily for testing)."""
-    global _global_checkpointer, _global_pool, _init_lock
+    global _global_checkpointer, _global_pool, _init_lock, _init_lock_loop
     _global_checkpointer = None
     _global_pool = None
     _init_lock = None
+    _init_lock_loop = None
 
 
 def get_connection_pool() -> Optional[Any]:
@@ -161,6 +177,11 @@ async def check_postgres_readiness(
     if app_settings.checkpoint_backend == "memory":
         return True
 
+    # Reset closed pools so readiness can self-heal
+    if _global_pool is not None and getattr(_global_pool, "closed", False) is True:
+        _global_pool = None
+        _global_checkpointer = None
+
     # If pool is missing, attempt concurrency-safe self-healing initialization
     if _global_pool is None:
         lock = _get_init_lock()
@@ -179,7 +200,6 @@ async def check_postgres_readiness(
         return False
 
     try:
-        import asyncio
 
         async def _ping() -> bool:
             async with _global_pool.connection(timeout=timeout_seconds) as conn:

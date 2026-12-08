@@ -30,6 +30,17 @@ class DocumentLoader:
         )
         self.max_file_size_bytes = max_file_size_bytes or settings.rag_max_file_size_bytes
 
+    @staticmethod
+    def sanitize_filename(filename: Optional[str], default: str = "document.txt") -> str:
+        """Normalize a supplied filename to its safe basename and reject traversal/null bytes."""
+        raw = (filename or default).strip()
+        if not raw or "\x00" in raw:
+            raise ValueError("Invalid filename.")
+        safe_name = Path(raw.replace("\\", "/")).name
+        if not safe_name or safe_name in (".", "..") or ".." in raw.split("/"):
+            raise ValueError("Invalid filename: path traversal is not permitted.")
+        return safe_name
+
     def load_from_text(
         self,
         content: str,
@@ -40,24 +51,25 @@ class DocumentLoader:
         if not content or not content.strip():
             raise ValueError("Document content cannot be empty.")
 
+        safe_filename = self.sanitize_filename(filename, default="document.txt")
         doc_id = str(uuid4())
         doc_metadata = {
-            "source": filename,
-            "filename": filename,
-            "file_type": Path(filename).suffix.lower() or ".txt",
+            "source": safe_filename,
+            "filename": safe_filename,
+            "file_type": Path(safe_filename).suffix.lower() or ".txt",
             **(metadata or {}),
         }
 
         document = Document(
             id=doc_id,
-            filename=filename,
+            filename=safe_filename,
             content=content,
             metadata=doc_metadata,
         )
 
         base_meta = {
-            "source": filename,
-            "filename": filename,
+            "source": safe_filename,
+            "filename": safe_filename,
             "page_number": 1,
             **(metadata or {}),
         }
@@ -106,6 +118,7 @@ class DocumentLoader:
         if not content_bytes:
             raise ValueError("File content cannot be empty.")
 
+        name = self.sanitize_filename(name, default="uploaded_file")
         ext = Path(name).suffix.lower()
         if ext not in self.SUPPORTED_EXTENSIONS:
             fmts = sorted(self.SUPPORTED_EXTENSIONS)
@@ -145,6 +158,9 @@ class DocumentLoader:
         metadata: Optional[dict] = None,
     ) -> Tuple[Document, List[DocumentChunk]]:
         """Extract text page-by-page from PDF and preserve page metadata."""
+        if not content_bytes.lstrip().startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF file signature.")
+
         try:
             from pypdf import PdfReader
         except ImportError as e:

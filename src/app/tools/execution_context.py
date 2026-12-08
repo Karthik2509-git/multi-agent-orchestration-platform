@@ -13,12 +13,34 @@ Ensures:
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar, Token
 from typing import Any, Dict, List, Optional, Set
 
 from src.app.core.logging import get_logger
 from src.app.tools.base import ToolResult
 
 logger = get_logger(__name__)
+
+_current_tool_ctx: ContextVar[Optional["ToolExecutionContext"]] = ContextVar(
+    "current_tool_execution_context", default=None
+)
+
+
+def get_current_tool_context() -> Optional["ToolExecutionContext"]:
+    """Return active run-scoped ToolExecutionContext during tool execution, if any."""
+    return _current_tool_ctx.get()
+
+
+def set_current_tool_context(
+    ctx: Optional["ToolExecutionContext"],
+) -> Token[Optional["ToolExecutionContext"]]:
+    """Bind active ToolExecutionContext for nested tool calls."""
+    return _current_tool_ctx.set(ctx)
+
+
+def reset_current_tool_context(token: Token[Optional["ToolExecutionContext"]]) -> None:
+    """Restore previous ToolExecutionContext binding."""
+    _current_tool_ctx.reset(token)
 
 
 class ToolExecutionContext(dict):
@@ -53,6 +75,9 @@ class ToolExecutionContext(dict):
             consecutive_failures_by_tool=dict(kwargs.get("consecutive_failures_by_tool", {})),
             disabled_tools=list(kwargs.get("disabled_tools", [])),
             tool_calls_by_name=dict(kwargs.get("tool_calls_by_name", {})),
+            enforce_permissions=bool(kwargs.get("enforce_permissions", False)),
+            user_permissions=list(kwargs.get("user_permissions", [])),
+            resource_filter=dict(kwargs.get("resource_filter") or {}),
         )
         self._lock: Optional[asyncio.Lock] = None
 
@@ -118,8 +143,20 @@ class ToolExecutionContext(dict):
         return set(self["disabled_tools"])
 
     @property
+    def resource_filter(self) -> Dict[str, Any]:
+        return dict(self.get("resource_filter") or {})
+
+    @property
     def tool_calls_by_name(self) -> Dict[str, int]:
         return self["tool_calls_by_name"]
+
+    @property
+    def enforce_permissions(self) -> bool:
+        return bool(self.get("enforce_permissions", False))
+
+    @property
+    def user_permissions(self) -> Set[str]:
+        return set(self.get("user_permissions", []))
 
     @property
     def lock(self) -> asyncio.Lock:

@@ -56,11 +56,15 @@ class MemoryService:
         expires_at: Optional[datetime] = None,
         source_task_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        owner_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> MemoryRecord:
         """Create and store a new memory record."""
         source_task_ids = [source_task_id] if source_task_id else []
         record = MemoryRecord(
             scope_id=scope_id,
+            owner_id=owner_id,
+            tenant_id=tenant_id,
             content=content,
             memory_type=memory_type,
             importance=importance,
@@ -108,14 +112,23 @@ class MemoryService:
         memory_type: Optional[MemoryType] = None,
         limit: int = 50,
         offset: int = 0,
+        owner_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[MemoryRecord]:
-        """List stored memories."""
-        return await self.store.list_memories(
+        """List stored memories with optional ownership and tenant filtering."""
+        records = await self.store.list_memories(
             scope_id=scope_id,
             memory_type=memory_type,
-            limit=limit,
-            offset=offset,
+            limit=limit if (owner_id is None and tenant_id is None) else max(limit * 4, 200),
+            offset=0 if (owner_id is not None or tenant_id is not None) else offset,
         )
+        if owner_id is not None:
+            records = [r for r in records if r.owner_id == owner_id]
+        if tenant_id is not None:
+            records = [r for r in records if r.tenant_id == tenant_id]
+        if owner_id is not None or tenant_id is not None:
+            records = records[offset : offset + limit]
+        return records
 
     async def delete_memory(self, memory_id: str, scope_id: Optional[str] = None) -> bool:
         """Delete a memory record."""
@@ -133,6 +146,8 @@ class MemoryService:
         scope_id: str = "default",
         task_id: Optional[str] = None,
         use_llm: bool = False,
+        owner_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
     ) -> List[MemoryRecord]:
         """Extract post-task memories and persist them to long-term storage."""
         candidates = await self.extractor.extract(
@@ -146,14 +161,28 @@ class MemoryService:
 
         stored: List[MemoryRecord] = []
         for cand in candidates:
+            if owner_id:
+                cand.owner_id = owner_id
+            if tenant_id:
+                cand.tenant_id = tenant_id
             rec = await self.store.add_memory(cand)
             stored.append(rec)
 
         return stored
 
-    async def get_stats(self, scope_id: Optional[str] = None) -> MemoryStats:
+    async def get_stats(
+        self,
+        scope_id: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+    ) -> MemoryStats:
         """Compute aggregated statistics for stored memories."""
-        records = await self.store.list_memories(scope_id=scope_id, limit=1000)
+        records = await self.list_memories(
+            scope_id=scope_id,
+            limit=1000,
+            owner_id=owner_id,
+            tenant_id=tenant_id,
+        )
         by_type: Dict[str, int] = {}
         scope_counts: Dict[str, int] = {}
 

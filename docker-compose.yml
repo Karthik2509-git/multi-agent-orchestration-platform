@@ -1,30 +1,128 @@
 services:
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: orchestrator_frontend
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 20s
+    mem_limit: 512m
+    cpus: "0.75"
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - FASTAPI_INTERNAL_URL=http://backend:8000
+      - AUTH_COOKIE_NAME=${AUTH_COOKIE_NAME:-orch_access_token}
+      - STUDIO_ALLOWED_ORIGINS=${STUDIO_ALLOWED_ORIGINS:-http://localhost:3001,http://127.0.0.1:3001}
+      - ALLOW_DEV_TOKEN_BINDING=${ALLOW_DEV_TOKEN_BINDING:-false}
+      - NEXT_PUBLIC_STUDIO_AUTH_HINT=${NEXT_PUBLIC_STUDIO_AUTH_HINT:-unknown}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/auth/session').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - orchestrator_net
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: orchestrator_backend
     restart: unless-stopped
+    init: true
+    stop_grace_period: 35s
+    mem_limit: 1536m
+    cpus: "1.5"
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - APP_ENV=${APP_ENV:-development}
       - DEBUG=${DEBUG:-false}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - HOST=0.0.0.0
       - PORT=8000
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://localhost:8000}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000}
       - POSTGRES_SERVER=postgres
       - POSTGRES_PORT=5432
       - POSTGRES_DB=${POSTGRES_DB:-orchestrator_db}
       - POSTGRES_USER=${POSTGRES_USER:-postgres}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres_dev_password}
-      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_dev_password}@postgres:5432/${POSTGRES_DB:-orchestrator_db}
       - CHECKPOINT_BACKEND=postgres
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_URL=redis://redis:6379/0
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - LLM_PROVIDER=${LLM_PROVIDER:-openrouter}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-openrouter/free}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-llama-3.3-70b-versatile}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - AGENT_MAX_ITERATIONS=${AGENT_MAX_ITERATIONS:-5}
+      - RAG_ENABLED=${RAG_ENABLED:-true}
+      - RAG_EMBEDDING_PROVIDER=${RAG_EMBEDDING_PROVIDER:-local}
       - RAG_PERSIST_DIRECTORY=/app/data/chroma
+      - RAG_COLLECTION_NAME=${RAG_COLLECTION_NAME:-knowledge_base}
+      - MEMORY_ENABLED=${MEMORY_ENABLED:-true}
       - MEMORY_PERSIST_DIRECTORY=/app/data/chroma_memory
+      - MEMORY_COLLECTION_NAME=${MEMORY_COLLECTION_NAME:-agent_memory}
+      - HITL_ENABLED=${HITL_ENABLED:-true}
+      - AUTH_MODE=${AUTH_MODE:-jwt}
+      - AUTH_DEV_BYPASS_ENABLED=${AUTH_DEV_BYPASS_ENABLED:-false}
+      - AUTH_DEV_USER_ID=${AUTH_DEV_USER_ID:-dev-operator}
+      - AUTH_DEV_TENANT_ID=${AUTH_DEV_TENANT_ID:-default}
+      - AUTH_DEV_ROLE=${AUTH_DEV_ROLE:-admin}
+      - AUTH_COOKIE_NAME=${AUTH_COOKIE_NAME:-orch_access_token}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY:-}
+      - JWT_ALGORITHMS=${JWT_ALGORITHMS:-HS256}
+      - JWT_ISSUER=${JWT_ISSUER:-}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-}
+      - JWT_REQUIRE_JTI=${JWT_REQUIRE_JTI:-false}
+      - OIDC_ISSUER=${OIDC_ISSUER:-}
+      - OIDC_AUDIENCE=${OIDC_AUDIENCE:-}
+      - OIDC_JWKS_URL=${OIDC_JWKS_URL:-}
+      - AUTH_JWKS_CACHE_TTL_SECONDS=${AUTH_JWKS_CACHE_TTL_SECONDS:-300}
+      - REVOCATION_ENABLED=${REVOCATION_ENABLED:-true}
+      - REVOCATION_FAIL_CLOSED=${REVOCATION_FAIL_CLOSED:-true}
+      - REVOCATION_DEFAULT_TTL_SECONDS=${REVOCATION_DEFAULT_TTL_SECONDS:-3600}
+      - SECURITY_STORAGE_BACKEND=${SECURITY_STORAGE_BACKEND:-auto}
+      - SECURITY_REDIS_TIMEOUT_SECONDS=${SECURITY_REDIS_TIMEOUT_SECONDS:-1.5}
+      - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
+      - RATE_LIMIT_WINDOW_SECONDS=${RATE_LIMIT_WINDOW_SECONDS:-60}
+      - RATE_LIMIT_DEFAULT_REQUESTS=${RATE_LIMIT_DEFAULT_REQUESTS:-120}
+      - RATE_LIMIT_ORCHESTRATION_REQUESTS=${RATE_LIMIT_ORCHESTRATION_REQUESTS:-60}
+      - RATE_LIMIT_UPLOAD_REQUESTS=${RATE_LIMIT_UPLOAD_REQUESTS:-30}
+      - RATE_LIMIT_AUTH_REQUESTS=${RATE_LIMIT_AUTH_REQUESTS:-30}
+      - RATE_LIMIT_ADMIN_MULTIPLIER=${RATE_LIMIT_ADMIN_MULTIPLIER:-2.0}
+      - RATE_LIMIT_FAIL_CLOSED=${RATE_LIMIT_FAIL_CLOSED:-false}
+      - TRUSTED_PROXY_CIDRS=${TRUSTED_PROXY_CIDRS:-}
+      - TELEMETRY_ENABLED=${TELEMETRY_ENABLED:-true}
+      - TELEMETRY_SERVICE_NAME=${TELEMETRY_SERVICE_NAME:-multi-agent-orchestrator}
+      - TELEMETRY_EXPORTER=${TELEMETRY_EXPORTER:-memory}
+      - TELEMETRY_RECORD_PAYLOADS=${TELEMETRY_RECORD_PAYLOADS:-false}
     volumes:
       - chroma_data:/app/data
     depends_on:
@@ -37,7 +135,7 @@ services:
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 10s
+      start_period: 15s
     networks:
       - orchestrator_net
 
@@ -45,11 +143,15 @@ services:
     image: postgres:16-alpine
     container_name: orchestrator_postgres
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: "0.5"
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-orchestrator_db}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_password}
-    # Bound strictly to loopback interface to prevent public exposure
+    # Bound strictly to loopback interface in local development to prevent public exposure
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -59,6 +161,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
     networks:
       - orchestrator_net
 
@@ -66,9 +169,13 @@ services:
     image: redis:7-alpine
     container_name: orchestrator_redis
     restart: unless-stopped
-    # Bound strictly to loopback interface to prevent public exposure
+    mem_limit: 256m
+    cpus: "0.25"
+    security_opt:
+      - no-new-privileges:true
+    # Bound strictly to loopback interface in local development to prevent public exposure
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -76,6 +183,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 5s
     networks:
       - orchestrator_net
 

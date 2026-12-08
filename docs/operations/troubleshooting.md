@@ -26,6 +26,7 @@ This guide provides remediation steps for common operational issues encountered 
 3. Test connectivity directly using `pg_isready`:
    ```bash
    docker compose exec postgres pg_isready -U postgres -d multi_agent_db
+   docker compose exec postgres pg_isready -U postgres -d orchestrator_db
    ```
 4. **Self-Healing Verification**: Wait 5–10 seconds and re-query `GET /api/v1/health`. The platform will automatically re-attempt pool initialization without requiring an application restart.
 
@@ -57,12 +58,14 @@ This guide provides remediation steps for common operational issues encountered 
 
 ### Root Cause
 - The multi-agent workflow encountered a task requiring more tool interactions than permitted by `TOOL_MAX_CALLS_PER_RUN` (default 10).
+- The multi-agent workflow encountered a task requiring more tool interactions than permitted by `MAX_TOOL_CALLS_PER_RUN` (default 10).
 
 ### Diagnostic & Remediation
 1. Inspect the agent execution trajectory to verify whether agents were trapped in an inefficient querying loop.
 2. If the task legitimately requires additional tool calls, adjust the ceiling in `.env`:
    ```ini
    TOOL_MAX_CALLS_PER_RUN=20
+   MAX_TOOL_CALLS_PER_RUN=20
    ```
 
 ---
@@ -104,5 +107,28 @@ This guide provides remediation steps for common operational issues encountered 
    ```bash
    curl -X POST http://127.0.0.1:8000/api/v1/hitl/resume/{thread_id} \
      -H "Content-Type: application/json" \
-     -d '{"approved": true, "user_feedback": "Approved by administrator"}'
+     -d '{"decision": "approve", "feedback": "Approved by administrator"}'
    ```
+
+---
+
+## 6. LLM Provider & RAG Embedding Errors
+
+### Symptoms & Causes
+
+1. **HTTP `503 Service Unavailable` (`<PROVIDER>_API_KEY is not configured`):**
+   - `LLM_PROVIDER` defaults to `openrouter`, and there is **no** automatic fallback to `mock`.
+   - Or you edited `.env` / set shell variables without restarting Uvicorn (`get_settings()` uses `@lru_cache`), or ran via `docker-compose.yml` (which does not forward `LLM_*` or `RAG_EMBEDDING_PROVIDER` without `env_file:` / `environment:` overrides).
+   - For Gemini, `GeminiLLMProvider` and `/api/v1/llm/providers` require **`GEMINI_API_KEY`** (setting only `GOOGLE_API_KEY` is ignored by the factory).
+2. **Invalid API key (`AuthenticationError` / `APIError`):**
+   - `/api/v1/agent/run` returns `status: "error"` with `<Provider> service error: ...`; `/api/v1/orchestration/run` and `/api/v1/knowledge/query` log the error and fail the request (`500` or agent error node).
+   - Verify `GET /api/v1/llm/providers` reports `configured: true`, rotate/re-enter the key without extra quotes or whitespace, and restart Uvicorn.
+3. **Unsupported provider or model (`ValueError` or `NotFoundError` / `BadRequestError`):**
+   - Only `openrouter`, `gemini`, `groq`, `mock`, and `openai` are accepted by `LLM_PROVIDER` (any other value fails startup/settings validation; Anthropic models require `LLM_PROVIDER=openrouter`).
+   - If the provider rejects `*_MODEL` (e.g., deprecated or inaccessible model ID), reset to the documented default (`openrouter/free`, `gemini-2.5-flash`, `llama-3.3-70b-versatile`, `gpt-4o-mini`) and restart.
+4. **Rate limits (`RateLimitError` / HTTP `429` from upstream):**
+   - A single `/api/v1/orchestration/run` call invokes multiple LLM turns (`supervisor`, specialists, and `final`, up to `MAX_ORCHESTRATION_STEPS = 8`), consuming free-tier RPM/TPM faster than single-turn prompts. Retry after cooldown, switch to a single-agent `/api/v1/agent/run` test, or switch to another free-tier provider.
+5. **Connection or timeout errors (`APIConnectionError`, `APITimeoutError`):**
+   - Check outbound HTTPS access to `openrouter.ai`, `generativelanguage.googleapis.com`, `api.groq.com`, or `api.openai.com` and proxy/DNS settings. Note `Settings` does not expose a custom LLM timeout variable.
+6. **Chroma embedding dimension mismatch (`RAG` or `Memory` errors):**
+   - Switching `RAG_EMBEDDING_PROVIDER` between `mock` (`64d`), `local` (`384d`), and `openai` (`1536d`) against an already-populated `RAG_PERSIST_DIRECTORY` or `MEMORY_PERSIST_DIRECTORY` fails vector search/upsert. Point those directories to clean paths or re-ingest documents/memories after switching.

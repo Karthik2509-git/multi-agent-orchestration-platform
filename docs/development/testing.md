@@ -6,9 +6,13 @@ The platform maintains an automated test suite designed for **complete offline d
 
 ## 1. Test Suite Summary
 
-- **Total Automated Tests**: **328 passed** (0 failures, 0 skipped).
-- **Execution Time**: ~50 seconds for the entire test suite on standard development hardware.
-- **External Dependency Requirement**: **Zero**. All tests run completely offline without external network connectivity, live API keys, paid credits, or container daemons.
+- **Execution Environment**: Runs offline with deterministic `MockLLMProvider` responses, generated RSA/HS256 keys, ephemeral or temporary disk-persisted ChromaDB (`PersistentClient`), and in-process MCP SDK servers.
+- **Test Tiers (`pyproject.toml` markers)**:
+  - **Unit tests (`unit` / default)**: Isolated component validation (tools, guardrails, AST parser, cost estimation, state models, escalation policies).
+  - **API integration tests (`api`)**: FastAPI `TestClient` endpoint contracts, JWT/OIDC auth (`401`/`403`), ownership enforcement, error sanitization, and readiness HTTP status codes.
+  - **Service-backed integration tests (`service_backed`)**: Multi-component tests backed by real disk-persisted `ChromaVectorStore` & `ChromaMemoryStore` across process restarts, real in-process `MCPService` discovery & execution, and PostgreSQL recovery lifecycle harnesses.
+  - **Full end-to-end workflows (`e2e`)**: Authenticated multi-agent orchestration across Supervisor → Specialist Agents (`ResearchAgent`, `DataAgent`, `CodeAgent`) → Tools/MCP/RAG → HITL interrupt/resume → Final synthesis → OpenTelemetry span/metric/log verification.
+- **External Dependency Boundary**: All automated tests in `tests/` avoid live paid LLM APIs and external network calls. Live Docker Compose / PostgreSQL 16 server persistence requires a running Docker Desktop / PostgreSQL daemon on the host.
 - **Code Coverage Note**: While tests exercise all core functional modules, code coverage percentages are not published to prevent claiming unmeasured metrics.
 
 ---
@@ -19,12 +23,17 @@ The tests are organized in `tests/` across specialized domain suites:
 
 ```
 tests/
+├── conftest.py                           # Shared FastAPI TestClient & deterministic dev-mode test settings
+├── integration_fixtures.py               # Reusable JWT, disk ChromaDB, MCP, and E2E integration builders
 ├── test_agent.py                         # Single ToolCallingAgent execution & prompt flow
 ├── test_agent_api.py                     # Agent REST endpoint contract tests
 ├── test_agent_multiprovider.py           # Provider selection & fallback validation
+├── test_auth_and_ownership.py            # OIDC/JWT validation, HTTPOnly cookies, RBAC, and ownership isolation
 ├── test_benchmarks.py                    # Benchmark runner, report schema, and invariant validation
 ├── test_calculator.py                    # AST calculator parser, limits, and security tests
+├── test_canonical_demo.py                # Canonical offline platform demo verification
 ├── test_deployment_reliability.py        # End-to-end deployment verification script harness
+├── test_docker_config.py                 # Dockerfile and Compose dev/prod hardening assertions
 ├── test_e2e_integration.py               # Complete cross-subsystem orchestration tests
 ├── test_evaluation_framework.py          # Benchmark dataset and evaluation runner tests
 ├── test_execution_replay.py              # Time-travel checkpoint replay and fork tests
@@ -55,12 +64,19 @@ tests/
 ├── test_observability_cost.py            # Token pricing attribution and cost tracking
 ├── test_observability_metrics.py         # System metrics collector tests
 ├── test_observability_milestone1.py      # OpenTelemetry span generation tests
+├── test_observability_readiness_phase_f.py # Lifecycle, correlation, redaction, and readiness tests
 ├── test_openrouter_provider.py           # OpenRouter provider adapter tests
 ├── test_orchestration_api.py             # Orchestration run endpoint contract tests
 ├── test_orchestration_graph.py           # LangGraph StateGraph transition tests
 ├── test_orchestration_phase6_integration.py # Orchestration + Memory + HITL integration
 ├── test_orchestration_state.py           # State schema and history serialization
-├── test_production_config.py             # Production password and settings validation
+├── test_persistence_reliability.py       # Postgres DSN/pool lock & Chroma persistence reliability
+├── test_phase_g_service_and_e2e.py       # Phase G API, service-backed, and full E2E integration suites
+├── test_phase_h_benchmarks.py            # Phase H performance benchmark suite tests
+├── test_phase_k_security_hardening.py    # Phase K JWT revocation, tiered rate limiting, and storage tests
+├── test_phase_k1_adversarial_security.py # Phase K.1 adversarial security & failure-injection tests
+├── test_phase_l_live_infra.py            # Phase L live PostgreSQL 16, Redis 7 & multi-instance tests
+├── test_production_config.py             # Production password, CORS, and auth startup validation
 ├── test_rag_chunking.py                  # Recursive character chunker boundary tests
 ├── test_rag_embeddings.py               # Local ONNX and mock embedding provider tests
 ├── test_rag_hybrid_retriever.py          # Reciprocal Rank Fusion & BM25 ranking tests
@@ -69,6 +85,7 @@ tests/
 ├── test_rag_service.py                   # Ingestion and query service orchestration
 ├── test_rag_tool_agent_integration.py     # Specialist agent RAG querying tests
 ├── test_rag_vector_store.py              # ChromaVectorStore persistence tests
+├── test_security_hardening.py            # Upload streaming, SSRF pinning, budgets, HITL state guards
 ├── test_specialized_agents.py            # Specialist persona logic (Research, Data, Code, Final)
 ├── test_supervisor.py                    # Supervisor intent routing and loop termination
 ├── test_tool_execution_context.py        # Execution tracking and context isolation
@@ -81,26 +98,25 @@ tests/
 
 ## 3. Running the Test Suite
 
-### Run All 328 Tests
+### Run Full Suite
 ```bash
-pytest
+# Run offline suite (4 live-infra tests skip unless PHASE_L_LIVE_INFRA=1 is set)
+pytest tests/ -q
+
+# Run live PostgreSQL 16, Redis 7, and two-process multi-instance HTTP tests (requires running containers)
+PHASE_L_LIVE_INFRA=1 pytest tests/test_phase_l_live_infra.py -v
 ```
 
-### Run Verbose with Test Names
+### Run by Tier or Domain
 ```bash
-pytest -v
-```
+# Run service-backed and full E2E integration suites
+pytest -m "service_backed or e2e" -v
 
-### Run Specific Test Domain
-```bash
-# Test multi-agent orchestration only
-pytest tests/test_orchestration_*.py
+# Test multi-agent orchestration and replay
+pytest tests/test_orchestration_*.py tests/test_execution_replay.py
 
-# Test security guardrails & SSRF protection
-pytest tests/test_http_tool.py tests/test_calculator.py tests/test_tool_guardrails.py
-
-# Test deployment reliability & smoke harness
-pytest tests/test_deployment_reliability.py
+# Test auth, RBAC, ownership, and security hardening
+pytest tests/test_auth_and_ownership.py tests/test_security_hardening.py
 ```
 
 ---

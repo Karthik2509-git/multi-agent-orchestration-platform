@@ -12,7 +12,7 @@ Specialized agents (Research, Data, Code, and Final Synthesis) operate under the
 
 ```mermaid
 graph TD
-    Client["Client / External Consumer"] -->|HTTP / JSON| API["FastAPI REST API Layer<br/>(21 Paths / 24 Operations)"]
+    Client["Client / External Consumer"] -->|HTTP / JSON| API["FastAPI REST API Layer<br/>(22 Paths / 25 Operations)"]
 
     subgraph Core Services
         API --> HealthService["HealthService<br/>(Liveness & Self-Healing Readiness)"]
@@ -63,6 +63,7 @@ graph TD
 
 - **State-Machine Orchestration**: Directed multi-agent collaboration with explicit loop limits (`MAX_ITERATIONS = 10`) and dynamic replanning via LangGraph.
 - **Provider-Agnostic LLM Layer**: Unified interface supporting OpenRouter, Google Gemini, Groq, local models, and a deterministic offline Mock provider.
+- **Provider-Agnostic LLM Layer**: Unified interface supporting OpenRouter, Google Gemini, Groq, OpenAI, and a deterministic offline Mock provider (`mock`).
 - **Model Context Protocol (MCP)**: Native integration with Anthropic's MCP specification, allowing dynamic tool discovery and execution via local or external MCP servers.
 - **Hybrid Retrieval-Augmented Generation (RAG)**: Multi-format parsing (`.txt`, `.md`, `.pdf`), local ONNX dense embeddings (`all-MiniLM-L6-v2`), BM25 lexical search, and Reciprocal Rank Fusion (RRF $\alpha=0.6$).
 - **Dual-Tier Memory**:
@@ -87,10 +88,10 @@ graph TD
 | **Tool Protocol** | Model Context Protocol (MCP) SDK v2 | Standardized tool discovery and execution |
 | **Vector Database** | Chroma DB | Persistent embedding storage for RAG and semantic memory |
 | **Embeddings** | ONNX Runtime (`all-MiniLM-L6-v2`) | Local, offline, zero-cost semantic embedding generation |
-| **Relational Storage** | PostgreSQL 16 (`asyncpg`, `psycopg-pool`) | Persistent LangGraph working memory checkpointing |
-| **Caching / Queues** | Redis 7 (configured, non-runtime-critical) | Auxiliary infrastructure cache |
-| **Observability** | OpenTelemetry Python SDK | Distributed tracing, context propagation, span hierarchy |
-| **Testing & Quality** | Pytest, Pytest-Asyncio, AnyIO, Ruff | 328 automated tests, static analysis, code formatting |
+| **Relational Storage** | PostgreSQL 16 (`psycopg`, `psycopg-pool`) | Durable LangGraph checkpointing, ownership, and shared security store fallback |
+| **Shared Security Store / Cache** | Redis 7 (async RESP2 TCP client) | Distributed JWT revocation & tiered API rate limiting (marked `non_critical` on `/api/v1/health`) |
+| **Observability** | OpenTelemetry Python SDK | Distributed tracing, context propagation, bounded metrics & log redaction |
+| **Testing & Quality** | Pytest, Pytest-Asyncio, AnyIO, Ruff | 402 offline tests + 4 live-infra tests (406 total), static analysis, code formatting |
 | **Containerization** | Docker, Docker Compose | Production non-root container and coordinated service stack |
 
 ---
@@ -115,22 +116,25 @@ multi-agent-orchestration-platform/
 ├── docs/                         # Comprehensive engineering documentation
 │   ├── README.md                 # Documentation navigation index
 │   ├── architecture/             # System overview, runtime flow, component map, diagrams
-│   ├── api/                      # Authoritative REST API specification (21 paths / 24 ops)
+│   ├── api/                      # Authoritative REST API specification (22 paths / 25 ops)
 │   ├── development/              # Setup, configuration inventory, testing strategy
-│   ├── operations/               # Deployment, health/readiness, troubleshooting
-│   ├── security/                 # Threat model, SSRF protection, guardrails, non-goals
+│   ├── operations/               # Deployment, OVR, Phase I–M reports, maintenance backlog
+│   ├── security/                 # Threat model, SSRF protection, guardrails, Auth/RBAC
 │   └── decisions/                # Architectural Decision Records (ADRs 001–005)
+├── frontend/                     # Next.js App Router Studio UI & BFF proxy (`/`, `/approvals`, `/knowledge`, `/capabilities`, `/telemetry`)
 ├── scripts/
-│   ├── run_benchmarks.py         # Offline benchmark runner
 │   ├── run_demo.py               # Canonical end-to-end demonstration
+│   ├── verification/             # Host infrastructure verification script (`verify_infra.ps1`)
 │   └── verify_deployment.py      # Deployment verification and smoke test
 ├── src/
 │   └── app/
-│       ├── main.py               # FastAPI application factory, lifespan, CORS, root routes
+│       ├── main.py               # FastAPI application factory, lifespan, CORS, rate-limit middleware
 │       ├── api/                  # REST API routers and route controllers
+│       ├── auth/                 # OIDC/JWT validation, revocation, RBAC, and resource ownership
+│       ├── security/             # Redis/Postgres/Memory security storage & tiered rate limiting
 │       ├── agents/               # Supervisor and specialist agent personas (Research, Data, Code, Final)
 │       ├── orchestration/        # LangGraph StateGraph, typed state, node routing
-│       ├── llm/                  # Multi-provider LLM abstraction (OpenRouter, Gemini, Groq, Mock)
+│       ├── llm/                  # Multi-provider LLM abstraction (OpenRouter, Gemini, Groq, OpenAI, Mock)
 │       ├── tools/                # Native tools (Calculator, SafeHTTP, RAG) and guarded registry
 │       ├── mcp/                  # MCP Client, reference Server, and Tool Adapter
 │       ├── rag/                  # Document parsing, recursive chunking, BM25 + ONNX hybrid retrieval
@@ -142,19 +146,20 @@ multi-agent-orchestration-platform/
 │       ├── services/             # Cross-cutting business logic services
 │       ├── core/                 # Typed configuration and structured logging
 │       └── models/               # Domain Pydantic schemas and data contracts
-└── tests/                        # 328 automated unit, integration, and E2E tests
+└── tests/                        # Automated unit, API, service-backed, E2E, and live infra tests
 ```
 
 ---
 
 ## 🔌 API Surface Summary
 
-The application exposes **21 unique URI paths** representing **24 HTTP operations**:
+The application exposes **22 unique URI paths** representing **25 HTTP operations**:
 
 | Domain | Method | Endpoint Path | Description |
 |---|---|---|---|
 | **Health** | `GET` | `/health` | Lightweight process liveness probe |
 | **Health** | `GET` | `/api/v1/health` | Comprehensive readiness probe with self-healing checks |
+| **Auth** | `POST` | `/api/v1/auth/revoke` | Revoke active bearer/cookie JWT or (Admin) explicit `jti` |
 | **Agent** | `POST` | `/api/v1/agent/run` | Execute single tool-calling agent |
 | **Orchestration** | `POST` | `/api/v1/orchestration/run` | Execute multi-agent LangGraph workflow |
 | **Orchestration** | `POST` | `/api/v1/orchestration/replay` | Time-travel replay or fork from checkpoint |
@@ -211,14 +216,17 @@ pip install -r requirements-dev.txt
 ```bash
 cp .env.example .env
 ```
-By default, `.env.example` is configured for **offline testing**:
+By default, configure `.env` for **offline local testing** (`CHECKPOINT_BACKEND=memory`, explicit local dev auth opt-in):
 ```ini
 LLM_PROVIDER=mock
-MOCK_LLM_RESPONSE="Deterministic mock response for local testing"
-DATABASE_URL=
-CHROMA_PERSIST_DIR=./data/chroma
+CHECKPOINT_BACKEND=memory
+AUTH_MODE=dev
+AUTH_DEV_BYPASS_ENABLED=true
+RAG_EMBEDDING_PROVIDER=mock
+RAG_PERSIST_DIRECTORY=./data/chroma
+MEMORY_PERSIST_DIRECTORY=./data/chroma_memory
 ```
-When `DATABASE_URL` is omitted, the platform uses an in-memory `MemorySaver` checkpointer.
+When `CHECKPOINT_BACKEND=memory`, the platform uses an in-memory `MemorySaver` checkpointer without requiring PostgreSQL. In `APP_ENV=production`, `AUTH_MODE=dev` and `AUTH_DEV_BYPASS_ENABLED=true` are rejected at startup.
 
 ### 4. Run the Development Server
 ```bash
@@ -250,15 +258,20 @@ The repository includes a single canonical demonstration script showcasing the p
 The test suite is built for **100% offline determinism** without external network calls or paid API keys.
 
 ```bash
-# Run all 328 automated tests
-pytest tests/
+# Run offline test suite
+pytest tests/ -q
+
+# Run live Postgres 16 / Redis 7 / multi-instance integration tests (requires running containers)
+PHASE_L_LIVE_INFRA=1 pytest tests/test_phase_l_live_infra.py -v
 
 # Run code style and format checks
 ruff check .
 ruff format --check .
 ```
 
-Current test suite status: **328 passed in ~50s** (0 failed, 0 skipped).
+Verified test suite status:
+- **Offline suite** (`.venv` Python `3.14.3` & Docker `python:3.12-slim` `3.12.16`): **402 passed, 4 skipped** (`test_phase_l_live_infra.py` skipped unless `PHASE_L_LIVE_INFRA=1` is set).
+- **Live infrastructure suite** (`PHASE_L_LIVE_INFRA=1` against PostgreSQL 16 + Redis 7 + two-process Uvicorn): **4 passed** under both `Python 3.12.16` and `Python 3.14.3`.
 
 *Detailed test organization and methodology are documented in [docs/development/testing.md](docs/development/testing.md).*
 
@@ -275,23 +288,38 @@ The platform provides a standalone benchmark runner executing 100% offline with 
 - **Versioned Token-Cost Projection**: Deterministic token expenditure projections using the versioned pricing registry (`MODEL_PRICING_REGISTRY`) under representative canonical workload assumptions.
 
 ```bash
-# Execute complete benchmark suite; local machine-specific report is ignored by Git
-python scripts/run_benchmarks.py
+# Execute Phase H benchmark suite; machine-specific results are written under benchmarks/results/local/
+python -m benchmarks.runners.benchmark_runner --all
 ```
 
-The committed [benchmark report](benchmarks/results/benchmark_report.json) is a reference fixture. Local executions write machine-specific metadata and timing results to `benchmarks/results/local/benchmark_report.json`, which is intentionally ignored.
-
-*Detailed methodology, statistical interpretations, and claim boundaries are documented in [docs/development/benchmarks.md](docs/development/benchmarks.md).*
+*Detailed methodology, statistical interpretations, and claim boundaries are documented in [docs/development/benchmarks.md](docs/development/benchmarks.md) and [docs/operations/performance-benchmarking.md](docs/operations/performance-benchmarking.md) (Phase H latency, concurrency, RAG scaling, and capacity analysis).*
 
 ---
 
 ## 🐳 Deployment & Operations
 
 ### Container Architecture
-The platform is containerized using a multi-service `docker-compose.yml`:
-- **PostgreSQL 16**: Backs the LangGraph checkpointer via persistent volume `postgres_data`.
-- **Redis 7**: Auxiliary caching service bound to loopback `127.0.0.1:6379`.
-- **Backend API**: Python 3.12-slim non-root container with `/app/data/chroma` mounted to named volume `chroma_data`.
+The full-stack platform is containerized via `docker-compose.yml` (`frontend`, `backend`, `postgres`, `redis`) and hardened for production via `docker-compose.prod.yml`:
+- **Frontend Studio (`frontend/Dockerfile`)**: Node 24-slim multi-stage standalone Next.js build (`UID/GID 10001`), exposing `3000` and proxying all API calls through its same-origin BFF to `http://backend:8000` over `orchestrator_net`.
+- **Backend API (`Dockerfile`)**: Python 3.12-slim non-root container (`UID/GID 10001`) with pre-warmed ONNX `all-MiniLM-L6-v2` cache and `/app/data/chroma` + `/app/data/chroma_memory` backed by named volume `chroma_data`.
+- **PostgreSQL 16 & Redis 7**: Persistent `postgres_data` and `redis_data` volumes bound to `127.0.0.1` in development and isolated inside `orchestrator_net` (`ports: !reset []`) in production alongside `backend`.
+
+### Full-Stack Docker Compose (Windows PowerShell)
+1. **Prerequisites**: Docker Desktop (Linux containers + Compose v2), `.env` copied from `.env.example` (set `LLM_PROVIDER="openrouter"`, `OPENROUTER_API_KEY`, and for local container testing `AUTH_MODE="dev"`, `AUTH_DEV_BYPASS_ENABLED=true`, `NEXT_PUBLIC_STUDIO_AUTH_HINT="dev"`). Never commit `.env` or bake secrets into images.
+2. **Start full stack**:
+   ```powershell
+   docker compose up -d --build
+   ```
+3. **Endpoints**:
+   - **Frontend Studio UI**: `http://127.0.0.1:3000`
+   - **Backend Liveness / Readiness**: `http://127.0.0.1:8000/health` and `http://127.0.0.1:8000/api/v1/health`
+4. **Logs, restart & stop**:
+   ```powershell
+   docker compose logs -f frontend backend
+   docker compose restart frontend backend
+   docker compose down        # preserves postgres_data, redis_data, and chroma_data
+   ```
+5. **Production overlay**: Requires strong runtime `POSTGRES_PASSWORD`, `CORS_ORIGINS`, `STUDIO_ALLOWED_ORIGINS`, `AUTH_MODE="jwt"` (`JWT_SECRET_KEY` ≥ 32 chars or `JWT_PUBLIC_KEY`) or `AUTH_MODE="oidc"` (`OIDC_ISSUER` + `OIDC_AUDIENCE`), `AUTH_DEV_BYPASS_ENABLED=false`, and real LLM/embedding credentials (`docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build`). Cloud deployment (e.g., Azure Container Apps / AKS, TLS termination, external IdP) is **not** provisioned here.
 
 ### Deployment Verification Script
 To verify an active deployment end-to-end:
@@ -309,31 +337,28 @@ This script exercises:
 
 ---
 
-## ⚠️ Known Limitations & Boundaries
+## ⚠️ Known Limitations & External Prerequisites
 
 To ensure complete engineering transparency:
 
-1. **Docker Runtime Verification**: Container configurations and Compose YAML syntax have been verified. However, live container startup and persistent named volume restart validation on the host machine were not executed during Phase 8 because the Docker Desktop daemon was offline.
-2. **Telemetry Scope**: OpenTelemetry tracing and metrics collection currently operate in process-local mode unless an external OTLP collector endpoint is explicitly configured in `.env`.
+1. **External Infrastructure & Environment Prerequisites**: Live Docker runtime, named-volume restart persistence, PostgreSQL 16 (`15432`), Redis 7 (`16379`), cross-process Uvicorn revocation/rate limiting, and Python `3.12.16` container test execution (`402` offline + `4` live tests) passed in Phase L. Remaining external deployment prerequisites are external cloud OIDC IdP / BFF integration (`OVR-04`), cloud ALB/API Gateway/WAF edge throttling (`OVR-06`), external OTLP collector export (`OVR-07` — not implemented), live paid LLM API keys (`OVR-09`), and host Windows WDAC exception / Linux benchmark re-run under Python `3.12` (`OVR-10`). See [outstanding-verification-register.md](docs/operations/outstanding-verification-register.md).
+2. **Telemetry Scope**: `TELEMETRY_EXPORTER` supports `memory | console | none`; external OTLP collector export (`OVR-07`) is not implemented.
 3. **LLM Evaluation Judge**: The automated evaluation framework includes heuristic metrics and an optional LLM-as-a-judge component; the judge is invoked on-demand and is not run on live user traffic.
-4. **Token Cost Modeling**: Token cost estimates are calculated from versioned pricing tables and rely on provider token reporting accuracy.
-5. **Redis Role**: Redis is provisioned in Docker Compose and settings, but the backend does not currently depend on it for critical runtime operations.
-6. **Authentication & Authorization**: The API endpoints currently operate without authentication or RBAC layers.
-7. **No Web Frontend**: The platform is an API-first backend system and does not currently include a web UI.
+4. **Token Cost Modeling**: Token cost estimates are calculated from versioned pricing tables and rely on provider token reporting accuracy; mock providers do not fabricate token counts.
+5. **Redis Role**: Redis 7 backs distributed JWT revocation and tiered rate limiting (`RedisSecurityStore` when `SECURITY_STORAGE_BACKEND=auto|redis`), while `/api/v1/health` reports `"redis": "non_critical"` for core app boot/readiness compatibility.
+6. **Authentication & Security Scope**: Fail-closed JWT/OIDC authentication, `Admin`/`Operator` RBAC, tenant/owner resource isolation, SHA-256 `jti` revocation (`POST /api/v1/auth/revoke`), and trusted-proxy tiered API rate limiting (`429`/`503`) are implemented and live-verified against Redis 7 & PostgreSQL 16; external IdP and edge WAF remain external prerequisites.
+7. **Web Frontend Scope**: The `frontend/` workspace provides the Next.js App Router Studio UI and same-origin BFF proxy (`/`, `/approvals`, `/knowledge`, `/capabilities`, `/telemetry`) backed by the FastAPI REST API (offline-first with live provider compatibility; no separate SSE/WebSocket streaming channel).
 8. **Replay Determinism**: When replaying threads with live external LLMs, completions are subject to model nondeterminism unless inputs and tool results are explicitly mocked.
-9. **Security Scope**: Structural guardrails (SSRF filters, AST calculators, call budgets, payload caps) contain execution blasts but do not provide semantic prompt-injection classification.
+9. **Security Scope**: Structural guardrails (SSRF DNS pinning & IP filters, AST calculators, call budgets, payload caps) contain execution blasts but do not provide semantic prompt-injection classification.
 
 ---
 
-## 🗺️ Future Roadmap
+## 🔒 Project Closure & Maintenance Scope
 
-- **Production Observability Backends**: Production observability backends and dashboards, such as OTLP-compatible distributed tracing together with Prometheus/Grafana metrics visualization.
-- **Operator Web Dashboard**: Lightweight web UI for visual inspection of LangGraph state trees, pending HITL approvals, and memory exploration.
-- **Authentication & RBAC**: API key management and OAuth2 JWT authentication layer with granular endpoint permissions.
-- **Cloud Infrastructure Templates**: Terraform configurations and Helm charts for deploying to Kubernetes (EKS / GKE).
-- **Semantic Prompt Guardrails**: Integration of dedicated semantic classifiers for prompt injection and jailbreak detection.
-- **Asynchronous Task Queuing**: Background worker processing using Celery or ARQ backed by the provisioned Redis infrastructure.
-- **Multi-Tenant Memory Isolation**: Hard cryptographic and schema-level isolation for enterprise multi-tenancy.
+The engineering roadmap is **formally closed** following Phase M final acceptance verification:
+
+- **Final Acceptance Decision:** See [Final Project Acceptance Report](docs/operations/final-project-acceptance-report.md).
+- **Post-Closure Maintenance Record:** Non-blocking enhancements and external deployment items are tracked in [Maintenance Backlog](docs/operations/maintenance-backlog.md) (no active feature phases remain).
 
 ---
 
@@ -341,18 +366,26 @@ To ensure complete engineering transparency:
 
 For detailed guides, please explore the `docs/` package:
 
+- [Final Project Acceptance Report (Phase M)](docs/operations/final-project-acceptance-report.md)
+- [Post-Closure Maintenance Backlog](docs/operations/maintenance-backlog.md)
+- [Outstanding Verification Register (Phases B–M)](docs/operations/outstanding-verification-register.md)
+- [System Architecture (Reconstructed from Code)](docs/architecture/system-architecture.md)
 - [System Architecture Overview](docs/architecture/overview.md)
 - [Runtime Execution Flow & Alternate Branches](docs/architecture/runtime-flow.md)
 - [Component & Subsystem Map](docs/architecture/component-map.md)
 - [Architecture & Sequence Diagrams](docs/architecture/diagrams.md)
-- [REST API Specification](docs/api/overview.md)
+- [REST API Reference (Authoritative)](docs/api/api-reference.md)
+- [REST API Overview](docs/api/overview.md)
 - [Local Development Setup](docs/development/setup.md)
 - [Configuration Reference](docs/development/configuration.md)
 - [Testing Strategy & Verification](docs/development/testing.md)
 - [Platform Benchmarks & Engineering Evidence](docs/development/benchmarks.md)
+- [Performance Benchmarking & Capacity Analysis](docs/operations/performance-benchmarking.md)
 - [Canonical Demo & Walkthrough Guide](docs/development/canonical-demo.md)
 - [Deployment & Infrastructure Operations](docs/operations/deployment.md)
 - [Health & Self-Healing Readiness Probes](docs/operations/health-and-readiness.md)
+- [Phase I–L Infrastructure & Security Verification Reports](docs/operations/phase-l-infrastructure-integration-report.md)
 - [Operational Troubleshooting Guide](docs/operations/troubleshooting.md)
 - [Platform Security Model](docs/security/security-model.md)
+- [Security Review & Threat Architecture](docs/security/security-review.md)
 - [Architectural Decision Records (ADRs 001–005)](docs/decisions/)

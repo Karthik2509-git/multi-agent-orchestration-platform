@@ -53,16 +53,21 @@ cp .env.example .env
 To run the platform completely offline without external API keys or network requests:
 ```ini
 LLM_PROVIDER=mock
-MOCK_LLM_RESPONSE="Deterministic mock response for local testing"
-DATABASE_URL=
-CHROMA_PERSIST_DIR=./data/chroma
+CHECKPOINT_BACKEND=memory
+AUTH_MODE=dev
+AUTH_DEV_BYPASS_ENABLED=true
+RAG_EMBEDDING_PROVIDER=mock
+RAG_PERSIST_DIRECTORY=./data/chroma
+MEMORY_PERSIST_DIRECTORY=./data/chroma_memory
 ```
 When `LLM_PROVIDER=mock`, the system routes all agent completions through `MockLLMProvider`, allowing complete testing of the supervisor, specialists, tool registry, memory, and RAG pipelines without billing or external network dependencies.
 
 ### Real Provider Configuration
 If connecting to an external LLM provider, set `LLM_PROVIDER` and provide the corresponding API key:
+Provider selection and credentials are configured exclusively via `.env` or process environment variables (`Settings` is cached with `@lru_cache`, so you must **restart the backend** after changing any variable). For real providers, `LLM_PROVIDER` and the corresponding `<PROVIDER>_API_KEY` are **mandatory** (missing keys fail with `503 Service Unavailable`; there is no automatic fallback to `mock`), while `<PROVIDER>_MODEL` is **optional** (defaults shown below):
 
 - **OpenRouter** (access to free and commercial models):
+- **OpenRouter** (access to free and commercial models; base URL `https://openrouter.ai/api/v1`):
   ```ini
   LLM_PROVIDER=openrouter
   OPENROUTER_API_KEY=your_openrouter_api_key
@@ -75,27 +80,38 @@ If connecting to an external LLM provider, set `LLM_PROVIDER` and provide the co
   GEMINI_MODEL=gemini-2.5-flash
   ```
 - **Groq** (ultra-low-latency LPU inference):
+- **Groq** (ultra-low-latency LPU inference; base URL `https://api.groq.com/openai/v1`):
   ```ini
   LLM_PROVIDER=groq
   GROQ_API_KEY=your_groq_api_key
   GROQ_MODEL=llama-3.3-70b-versatile
   ```
+- **OpenAI**:
+  ```ini
+  LLM_PROVIDER=openai
+  OPENAI_API_KEY=your_openai_api_key
+  OPENAI_MODEL=gpt-4o-mini
+  ```
+
+> **Note on RAG Embeddings:** `RAG_EMBEDDING_PROVIDER` (`local` | `mock` | `openai`) is independent of `LLM_PROVIDER`. You can run a real LLM while keeping `RAG_EMBEDDING_PROVIDER=mock` (64d) or switching to `RAG_EMBEDDING_PROVIDER=local` (384d offline ONNX `all-MiniLM-L6-v2`). If changing embedding providers, point `RAG_PERSIST_DIRECTORY` and `MEMORY_PERSIST_DIRECTORY` to clean folders (or delete/re-ingest existing Chroma collections) to prevent vector dimension mismatch errors.
+>
+> **Note on Docker Compose:** `docker-compose.yml` does not forward LLM or embedding variables automatically; add `env_file: .env` or explicit `environment:` mappings to `backend` and recreate the container.
 
 ---
 
 ## 4. Storage & Persistence Services
 
-### PostgreSQL (Working Memory Checkpointer)
-- In production, the system connects to PostgreSQL via `DATABASE_URL` (e.g. `postgresql+asyncpg://postgres:postgres@localhost:5432/multi_agent_db`).
-- In local development, if `DATABASE_URL` is omitted or empty, the checkpointer falls back automatically to an in-memory `MemorySaver`. This allows instant zero-dependency local runs.
+### PostgreSQL (Working Memory Checkpointer & Security Storage)
+- When `CHECKPOINT_BACKEND=postgres`, the system connects to PostgreSQL via component settings or `DATABASE_URL` (`postgresql://postgres:...@localhost:5432/orchestrator_db`, normalizing `postgresql+asyncpg://`).
+- For zero-dependency local testing, set `CHECKPOINT_BACKEND=memory` and `SECURITY_STORAGE_BACKEND=memory` (prohibited in `APP_ENV=production`).
 
 ### Chroma DB (Vector & Semantic Memory)
-- Chroma vectors are stored on disk at `CHROMA_PERSIST_DIR` (default `./data/chroma`).
-- The directory is automatically created on startup if it does not exist.
+- Chroma vectors are stored on disk at `RAG_PERSIST_DIRECTORY` (`./data/chroma`) and `MEMORY_PERSIST_DIRECTORY` (`./data/chroma_memory`).
+- The directories are automatically created on startup if they do not exist.
 
 ### Redis Status
-- Redis is configured in `docker-compose.yml` and settings for distributed caching/queuing.
-- **Runtime Dependency Status**: Redis is currently **non-runtime-critical**; the backend operates fully without an active Redis instance.
+- Redis 7 is configured in `docker-compose.yml` and backs shared JWT revocation and distributed rate limiting (`RedisSecurityStore`) when `SECURITY_STORAGE_BACKEND=auto` (in production) or `redis`.
+- `/api/v1/health` reports `"redis": "non_critical"` for base process readiness, while `REVOCATION_FAIL_CLOSED` and `RATE_LIMIT_FAIL_CLOSED` control request behavior during Redis outages.
 
 ---
 
@@ -111,3 +127,8 @@ Once started:
 - **ReDoc Documentation**: [http://127.0.0.1:8000/redoc](http://127.0.0.1:8000/redoc)
 - **Liveness Check**: [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health)
 - **Readiness Check**: [http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health)
+- **Active LLM Provider Check (secret-free)**: `GET http://127.0.0.1:8000/api/v1/llm/providers`
+
+### Restarting & Verifying Provider Changes
+1. Stop the running Uvicorn process (`Ctrl+C` in its terminal, or on Windows PowerShell stop processes bound to port `8000`) so cached `get_settings()` and service singletons are cleared, then relaunch Uvicorn. Remember that shell environment variables override `.env`.
+2. Query `GET /api/v1/llm/providers` (returns `active_provider`, per-provider `configured` booleans, and `model` without exposing keys) and `GET /api/v1/health` (`dependencies.llm_provider` should read `"configured (<provider>)"`).

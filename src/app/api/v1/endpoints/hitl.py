@@ -1,13 +1,26 @@
 """REST API endpoints for Human-in-the-Loop (HITL) approval workflows."""
 
 import time
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from src.app.auth import (
+    AuthenticatedUser,
+    Permission,
+    get_ownership_service,
+    require_permission,
+    verify_resource_access,
+)
 from src.app.core.config import Settings, get_settings
 from src.app.core.logging import get_logger
-from src.app.hitl.models import HITLResponse
-from src.app.hitl.service import HITLService
+from src.app.hitl.models import ApprovalDecision, HITLResponse
+from src.app.hitl.policies import EscalationPolicy
+from src.app.hitl.service import (
+    HITLNoPendingApprovalError,
+    HITLService,
+    HITLThreadNotFoundError,
+)
 from src.app.llm.base import LLMProvider
 from src.app.llm.factory import get_llm_provider
 from src.app.memory.service import get_memory_service
@@ -26,6 +39,33 @@ logger = get_logger(__name__)
 router = APIRouter()
 
 
+async def _authorize_thread_access(
+    thread_id: str,
+    current_user: AuthenticatedUser,
+    settings: Settings,
+    checkpointer: Any,
+) -> None:
+    """Enforce ownership and tenant isolation on workflow thread inspection/resume."""
+    ownership = get_ownership_service()
+    owner_record = await ownership.get_owner("thread", thread_id, settings=settings)
+    if owner_record is not None:
+        verify_resource_access(
+            current_user,
+            owner_record.owner_id,
+            owner_record.tenant_id,
+            resource_label="workflow thread",
+        )
+        return
+
+    if not current_user.is_admin:
+        state_tuple = await checkpointer.aget_tuple({"configurable": {"thread_id": thread_id}})
+        if state_tuple is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: you do not own this workflow thread.",
+            )
+
+
 @router.get(
     "/pending/{thread_id}",
     response_model=PendingApprovalResponse,
@@ -35,9 +75,11 @@ router = APIRouter()
 )
 async def get_pending_approval(
     thread_id: str,
+    current_user: AuthenticatedUser = Depends(require_permission(Permission.HITL_INSPECT)),
     settings: Settings = Depends(get_settings),
 ) -> PendingApprovalResponse:
     checkpointer = await get_checkpointer(settings)
+    await _authorize_thread_access(thread_id, current_user, settings, checkpointer)
     hitl_service = HITLService(checkpointer=checkpointer, settings=settings)
     request = await hitl_service.get_pending_approval(thread_id)
     if not request:
@@ -67,18 +109,45 @@ async def get_pending_approval(
 async def resume_task(
     thread_id: str,
     request: ResumeTaskRequest,
+    current_user: AuthenticatedUser = Depends(require_permission(Permission.HITL_DECIDE)),
     settings: Settings = Depends(get_settings),
 ) -> ResumeTaskResponse:
+    if request.decision == ApprovalDecision.TAKE_OVER and not current_user.has_permission(
+        Permission.HITL_TAKEOVER
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: missing 'hitl:takeover' permission for take_over decision.",
+        )
+
     logger.info(
-        "Received resume request for thread '%s' (decision: '%s')",
+        "Received resume request from user '%s' for thread '%s' (decision: '%s')",
+        current_user.user_id,
         thread_id,
         request.decision.value,
     )
 
-    provider: LLMProvider = get_llm_provider(settings)
     checkpointer = await get_checkpointer(settings)
-    hitl_service = HITLService(checkpointer=checkpointer, settings=settings)
+    await _authorize_thread_access(thread_id, current_user, settings, checkpointer)
+    policy = EscalationPolicy(
+        confidence_threshold=settings.hitl_confidence_threshold,
+        max_retries=settings.hitl_max_specialist_retries,
+        enabled=settings.hitl_enabled,
+    )
+    hitl_service = HITLService(checkpointer=checkpointer, policy=policy, settings=settings)
+
+    try:
+        provider: LLMProvider = get_llm_provider(settings)
+    except ValueError as val_err:
+        logger.warning("LLM provider configuration error on HITL resume: %s", val_err)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(val_err),
+        ) from val_err
+
     memory_service = get_memory_service(settings) if settings.memory_enabled else None
+
+    from src.app.services.agent_service import build_default_tool_registry
 
     http_tool = SafeHTTPGetTool(
         allowed_domains=settings.allowed_http_domains,
@@ -86,6 +155,9 @@ async def resume_task(
         max_size_bytes=settings.tool_http_max_size_bytes,
     )
     calculator = CalculatorTool()
+    tool_registry = build_default_tool_registry(settings)
+    tool_registry.register(http_tool)
+    tool_registry.register(calculator)
 
     graph = build_orchestration_graph(
         provider=provider,
@@ -93,6 +165,8 @@ async def resume_task(
         calculator=calculator,
         checkpointer=checkpointer,
         memory_service=memory_service,
+        hitl_policy=policy,
+        tool_registry=tool_registry,
     )
 
     hitl_resp = HITLResponse(
@@ -100,6 +174,7 @@ async def resume_task(
         feedback=request.feedback,
         modified_action=request.modified_action,
         override_output=request.override_output,
+        interrupt_id=request.interrupt_id,
     )
 
     start_time = time.perf_counter()
@@ -164,10 +239,19 @@ async def resume_task(
             execution_time_seconds=elapsed,
             metadata=final_state.get("metadata") if isinstance(final_state, dict) else None,
         )
+    except HITLThreadNotFoundError as not_found_err:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(not_found_err),
+        ) from not_found_err
+    except HITLNoPendingApprovalError as conflict_err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(conflict_err),
+        ) from conflict_err
     except Exception as e:
-        elapsed = round(time.perf_counter() - start_time, 3)
-        logger.error("Failed to resume thread '%s': %s", thread_id, e)
+        logger.exception("Failed to resume thread '%s': %s", thread_id, e)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to resume thread '{thread_id}': {str(e)}",
-        )
+            detail="Failed to resume workflow due to an internal server error.",
+        ) from e

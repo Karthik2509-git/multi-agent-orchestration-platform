@@ -1,21 +1,26 @@
 # ==============================================================================
 # Multi-Agent Orchestration Platform - Docker Build Ignore
-# Exclude local build artifacts, virtual environments, caches, and secrets
+# Exclude local build artifacts, virtual environments, caches, data, and secrets
 # ==============================================================================
 
 # Version control
-.git
+.git/
+.github/
 .gitignore
+.editorconfig
 
 # Virtual environment & Python dependencies
 .venv/
 venv/
+ENV/
 env/
 
 # Environment variables & secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.key
 
 # Python bytecode & cache
 __pycache__/
@@ -26,16 +31,34 @@ __pycache__/
 # Testing, linting & code quality caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
+tests/
 
-# Development scratch scripts & local data
+# Documentation, benchmarks, demo fixtures, and scratch files
+docs/
+benchmarks/
+demo/
+scripts/
 scratch/
+*.md
+
+# Local runtime storage & logs
+data/
+postgres_data/
+redis_data/
+logs/
+*.log
 .gemini/
 .idea/
 .vscode/
 
-# Build artifacts
+# Build artifacts & frontend workspace (built via frontend/Dockerfile)
 build/
 dist/
 *.egg-info/
+frontend/
+frontend/node_modules/
+frontend/.next/
+frontend/.env*

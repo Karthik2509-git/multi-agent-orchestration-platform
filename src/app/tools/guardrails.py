@@ -177,7 +177,16 @@ class ToolGuardrails:
 
         properties = schema.get("properties", {})
         if not properties or not isinstance(properties, dict):
+            if schema.get("additionalProperties") is False and arguments:
+                unexpected = sorted(arguments.keys())
+                return f"Unexpected parameter(s) not permitted by tool schema: {unexpected}."
             return None
+
+        # Reject unknown parameters unless schema explicitly permits additionalProperties=True
+        if schema.get("additionalProperties") is not True:
+            unknown_params = [p for p in arguments.keys() if p not in properties]
+            if unknown_params:
+                return f"Unexpected parameter(s) not declared in schema: {sorted(unknown_params)}."
 
         # Check property types, enums, and bounds
         for param_name, param_val in arguments.items():
@@ -248,6 +257,8 @@ class ToolGuardrails:
                 )
             if not parsed.netloc:
                 return "URL must contain a valid host / network location."
+            if parsed.username is not None or parsed.password is not None:
+                return "URL must not contain embedded credentials."
             if any(char in trimmed for char in ("\n", "\r", "\t", "\x00")):
                 return "URL contains illegal control characters."
         except Exception as e:

@@ -88,15 +88,49 @@ class ResearchAgent(BaseSpecializedAgent):
         ]
 
         try:
-            response = await self.provider.generate(messages=messages)
-            result_text = (
-                response.content or "Research agent completed analysis with no text output."
+            tools = (
+                self.registry.get_schemas()
+                if self.registry and self.registry.list_tools()
+                else None
             )
+            response = await self.provider.generate(
+                messages=messages,
+                tools=tools if tools else None,
+            )
+
+            tool_outputs = []
+            if response.tool_calls:
+                context = state.get("tool_execution_context")
+                for tc in response.tool_calls:
+                    t_res = await self.registry.execute(
+                        tc.name,
+                        tc.arguments,
+                        context=context,
+                    )
+                    outcome = t_res.data if t_res.success else t_res.error
+                    tool_outputs.append(f"Tool {tc.name}: {outcome}")
+
+            output_parts = []
+            if tool_outputs:
+                output_parts.append("Tool outputs:\n" + "\n".join(tool_outputs))
+            if response.content:
+                output_parts.append(response.content)
+
+            result_text = (
+                "\n\n".join(output_parts)
+                if output_parts
+                else "Research agent completed analysis with no text output."
+            )
+            meta: dict[str, Any] = {}
+            if retrieved_url:
+                meta["url_inspected"] = retrieved_url
+            if tool_outputs:
+                meta["tool_calls_executed"] = len(tool_outputs)
             return AgentResult(
                 agent=self.name,
                 status="success",
                 result=result_text,
-                metadata={"url_inspected": retrieved_url} if retrieved_url else {},
+                metadata=meta,
             )
         except Exception as e:
             logger.error("ResearchAgent encountered error: %s", str(e))

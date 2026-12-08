@@ -2,6 +2,8 @@
 
 from typing import Any, Dict, Optional, Set
 
+from src.app.core.logging import redact_sensitive_text
+
 # Keys that indicate credentials or private secrets; NEVER recorded in telemetry attributes
 SENSITIVE_KEYS: Set[str] = {
     "password",
@@ -87,6 +89,8 @@ def sanitize_attributes(
 
         # OpenTelemetry attributes support str, bool, int, float, and sequences thereof
         if isinstance(val, (str, bool, int, float)):
+            if isinstance(val, str):
+                val = redact_sensitive_text(val)
             # If string is excessively long (>1000 chars), truncate or convert to length
             if isinstance(val, str) and len(val) > 1000:
                 sanitized[f"{key}_chars"] = len(val)
@@ -97,14 +101,16 @@ def sanitize_attributes(
         elif isinstance(val, (list, tuple)):
             # Check if sequence contains only primitives
             if all(isinstance(item, (str, bool, int, float)) for item in val):
-                sanitized[key] = list(val)
+                sanitized[key] = [
+                    redact_sensitive_text(item) if isinstance(item, str) else item for item in val
+                ]
             else:
                 sanitized[f"{key}_count"] = len(val)
         elif isinstance(val, dict):
             # For dictionaries, store count or clean summary rather than raw dict
             sanitized[f"{key}_count"] = len(val)
         else:
-            sanitized[key] = str(val)[:200]
+            sanitized[key] = redact_sensitive_text(str(val))[:200]
 
     return sanitized
 
@@ -118,7 +124,7 @@ def sanitize_error(error: Any) -> Dict[str, str]:
         err_type = "Error"
         err_msg = str(error)
 
-    # Truncate message and scrub sensitive tokens if accidentally included
+    err_msg = redact_sensitive_text(err_msg)
     for sens in SENSITIVE_KEYS:
         if sens in err_msg.lower():
             err_msg = "[REDACTED_ERROR_DETAILS]"

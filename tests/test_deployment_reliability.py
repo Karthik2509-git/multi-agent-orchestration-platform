@@ -244,6 +244,8 @@ def test_verify_deployment_script_success_with_mock_provider() -> None:
         rag_embedding_provider="mock",
         rag_persist_directory=None,
         memory_persist_directory=None,
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
 
     app.dependency_overrides[get_settings] = lambda: mock_settings

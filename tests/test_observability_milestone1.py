@@ -124,6 +124,7 @@ async def test_in_memory_exporter_collects_spans():
 def test_production_forces_telemetry_record_payloads_false():
     """Verify that app_env='production' strictly overrides telemetry_record_payloads to False."""
     settings = Settings(
+        _env_file=None,
         app_env="production",
         telemetry_record_payloads=True,  # Attempting to enable in prod
         checkpoint_backend="memory",
@@ -1006,6 +1007,7 @@ def test_no_duplicate_root_trace_on_http_orchestration(client):
 async def test_production_redaction_through_actual_configuration():
     """Verify app_env='production' enforces telemetry_record_payloads=False and purges secrets."""
     prod_settings = Settings(
+        _env_file=None,
         app_env="production",
         telemetry_enabled=True,
         telemetry_record_payloads=True,  # Attempting override in prod

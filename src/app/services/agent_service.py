@@ -10,6 +10,8 @@ from src.app.llm.factory import get_llm_provider
 from src.app.models.schemas.agent import AgentRunResponse
 from src.app.services.mcp_service import MCPService, get_mcp_service
 from src.app.tools.calculator import CalculatorTool
+from src.app.tools.execution_context import ToolExecutionContext
+from src.app.tools.guardrails import ToolGuardrails
 from src.app.tools.http_tool import SafeHTTPGetTool
 from src.app.tools.registry import ToolRegistry
 
@@ -22,7 +24,14 @@ def build_default_tool_registry(
     rag_service: Optional[Any] = None,
 ) -> ToolRegistry:
     """Construct standard ToolRegistry with Native, KnowledgeSearch, and approved MCP tools."""
-    registry = ToolRegistry()
+    guardrails = ToolGuardrails(
+        max_input_size_bytes=settings.tool_max_input_size_bytes,
+        max_output_size_bytes=settings.tool_max_output_size_bytes,
+    )
+    registry = ToolRegistry(
+        guardrails=guardrails,
+        tool_timeout_seconds=settings.tool_execution_timeout,
+    )
     registry.register(CalculatorTool())
     registry.register(
         SafeHTTPGetTool(
@@ -51,6 +60,9 @@ async def run_agent_task(
     settings: Settings,
     provider: Optional[LLMProvider] = None,
     registry: Optional[ToolRegistry] = None,
+    user_permissions: Optional[list[str]] = None,
+    enforce_permissions: bool = False,
+    resource_filter: Optional[dict[str, Any]] = None,
 ) -> AgentRunResponse:
     """Coordinate end-to-end agent task execution."""
     # Resolve provider
@@ -66,5 +78,12 @@ async def run_agent_task(
         registry=registry,
         max_iterations=settings.agent_max_iterations,
     )
+    tool_context = ToolExecutionContext(
+        max_tool_calls=settings.max_tool_calls_per_run,
+        consecutive_failure_threshold=settings.tool_failure_disable_threshold,
+        enforce_permissions=enforce_permissions,
+        user_permissions=list(user_permissions or []),
+        resource_filter=dict(resource_filter or {}),
+    )
 
-    return await agent.run(task)
+    return await agent.run(task, context=tool_context)

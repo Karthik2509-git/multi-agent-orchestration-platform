@@ -12,7 +12,7 @@ The following diagram illustrates the active runtime boundaries and data flow ac
 
 ```mermaid
 graph TD
-    Client["Client / External Consumer"] -->|HTTP / JSON| API["FastAPI REST API Layer<br/>(21 Paths / 24 Operations)"]
+    Client["Client / External Consumer"] -->|HTTP / JSON| API["FastAPI REST API Layer<br/>(22 Paths / 25 Operations)"]
 
     subgraph Core Services
         API --> HealthService["HealthService<br/>(Liveness & Self-Healing Readiness)"]
@@ -63,7 +63,7 @@ graph TD
 
 ### 2.1 API & Ingress Layer (`src/app/api/`)
 - Built with **FastAPI** providing typed request/response contracts via **Pydantic v2**.
-- Exposes 21 distinct paths (24 HTTP operations) grouped into functional domains: Health, Agent, Orchestration, HITL, Knowledge, Memory, MCP, and LLM Provider Status.
+- Exposes 22 distinct paths (25 HTTP operations) grouped into functional domains: Health, Auth, Agent, Orchestration, HITL, Knowledge, Memory, MCP, and LLM Provider Status.
 - Structured with centralized error handlers, CORS middleware, and dependency injection.
 
 ### 2.2 Orchestration Layer (`src/app/orchestration/`)

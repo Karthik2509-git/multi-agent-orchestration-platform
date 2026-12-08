@@ -13,7 +13,8 @@ Welcome to the technical documentation for the **Multi-Agent AI Orchestration Pl
 - [Architecture Diagrams](architecture/diagrams.md) — Collection of Mermaid visual diagrams covering orchestration, RAG, memory, HITL, guardrails, and replay.
 
 ### 🔌 API Reference
-- [REST API Specification](api/overview.md) — Comprehensive reference for all 21 URI paths and 24 HTTP operations.
+- [REST API Reference (Authoritative)](api/api-reference.md) — Exact endpoints, auth/RBAC, rate-limit headers, ownership rules, and schemas across all 22 URI paths and 25 HTTP operations.
+- [REST API Specification Overview](api/overview.md) — High-level endpoint examples and domain summary.
 
 ### 💻 Development & Engineering
 - [Canonical Demonstration & Reproducibility Guide](development/canonical-demo.md) — Single deterministic end-to-end scenario exercising all 8 core platform capabilities.

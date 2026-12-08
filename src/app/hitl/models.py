@@ -62,3 +62,7 @@ class HITLResponse(BaseModel):
         default=None,
         description="Direct answer or synthetic output if decision is TAKE_OVER",
     )
+    interrupt_id: Optional[str] = Field(
+        default=None,
+        description="Optional interrupt ID to verify against the active pending approval",
+    )

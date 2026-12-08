@@ -23,6 +23,8 @@ class MemoryRecord(BaseModel):
 
     id: str = Field(default_factory=lambda: str(uuid4()))
     scope_id: str = Field(default="default", description="Scope or user identifier")
+    owner_id: Optional[str] = Field(default=None, description="Owning principal user ID")
+    tenant_id: Optional[str] = Field(default=None, description="Owning tenant boundary ID")
     content: str = Field(..., description="The factual or procedural knowledge content")
     memory_type: MemoryType = Field(default=MemoryType.DOMAIN_FACT)
     importance: float = Field(default=0.5, ge=0.0, le=1.0)

@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from src.app.core.config import Settings, get_settings
 from src.app.main import create_app
 from src.app.memory.service import MemoryService, get_memory_service
 from src.app.memory.stores.chroma_memory_store import ChromaMemoryStore
@@ -12,6 +13,12 @@ from src.app.rag.embeddings import MockEmbeddingProvider
 @pytest.fixture
 def mock_memory_app():
     """Create FastAPI test application with ephemeral MemoryService dependency override."""
+    settings = Settings(
+        app_env="testing",
+        checkpoint_backend="memory",
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
+    )
     app = create_app()
     embedder = MockEmbeddingProvider(dimension=16)
     store = ChromaMemoryStore(
@@ -19,8 +26,9 @@ def mock_memory_app():
         embedding_provider=embedder,
         ephemeral=True,
     )
-    memory_service = MemoryService(store=store)
+    memory_service = MemoryService(store=store, settings=settings)
 
+    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_memory_service] = lambda: memory_service
     return app, memory_service
 

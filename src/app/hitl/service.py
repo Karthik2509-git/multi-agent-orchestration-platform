@@ -6,7 +6,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
 
 from src.app.core.config import Settings, get_settings
-from src.app.core.logging import get_logger
+from src.app.core.logging import get_execution_id, get_logger
 from src.app.hitl.models import ApprovalLevel, HITLRequest, HITLResponse
 from src.app.hitl.policies import EscalationPolicy
 from src.app.memory.working_memory import get_checkpointer
@@ -17,6 +17,14 @@ from src.app.observability import (
 )
 
 logger = get_logger(__name__)
+
+
+class HITLThreadNotFoundError(Exception):
+    """Raised when attempting to inspect or resume a non-existent thread."""
+
+
+class HITLNoPendingApprovalError(Exception):
+    """Raised when resuming a thread without a matching active pending approval."""
 
 
 class HITLService:
@@ -33,6 +41,7 @@ class HITLService:
         self.policy = policy or EscalationPolicy(
             confidence_threshold=self.settings.hitl_confidence_threshold,
             max_retries=self.settings.hitl_max_specialist_retries,
+            enabled=self.settings.hitl_enabled,
         )
 
     async def _get_saver(self) -> BaseCheckpointSaver:
@@ -90,8 +99,25 @@ class HITLService:
         response: HITLResponse,
         graph: Any,
     ) -> Dict[str, Any]:
-        """Resume execution of an interrupted thread using LangGraph Command(resume=...)."""
+        """Resume execution of an interrupted thread after verifying pending interrupt state."""
+        saver = await self._get_saver()
         config = {"configurable": {"thread_id": thread_id}}
+
+        state_tuple = await saver.aget_tuple(config)
+        if state_tuple is None:
+            raise HITLThreadNotFoundError(f"Execution thread '{thread_id}' not found.")
+
+        pending = await self.get_pending_approval(thread_id)
+        if pending is None:
+            raise HITLNoPendingApprovalError(
+                f"Thread '{thread_id}' has no pending approval or was already resumed."
+            )
+
+        if response.interrupt_id is not None and response.interrupt_id != pending.interrupt_id:
+            raise HITLNoPendingApprovalError(
+                "Submitted interrupt_id does not match the active pending approval."
+            )
+
         logger.info(
             "Resuming thread '%s' with human decision '%s'",
             thread_id,
@@ -108,6 +134,7 @@ class HITLService:
 
         resume_attrs = {
             "thread_id": thread_id,
+            "execution_id": get_execution_id() or thread_id,
             "decision": response.decision.value,
             "has_feedback": bool(response.feedback),
             "has_modified_action": bool(response.modified_action),

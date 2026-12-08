@@ -80,6 +80,10 @@ class ChromaMemoryStore(MemoryStore):
             "last_accessed_at": record.last_accessed_at.isoformat(),
             "source_task_ids_json": json.dumps(record.source_task_ids),
         }
+        if record.owner_id:
+            sanitized["owner_id"] = record.owner_id
+        if record.tenant_id:
+            sanitized["tenant_id"] = record.tenant_id
         if record.expires_at:
             sanitized["expires_at"] = record.expires_at.isoformat()
         if record.metadata:
@@ -112,6 +116,8 @@ class ChromaMemoryStore(MemoryStore):
         return MemoryRecord(
             id=meta.get("memory_id", doc_id),
             scope_id=meta.get("scope_id", "default"),
+            owner_id=meta.get("owner_id"),
+            tenant_id=meta.get("tenant_id"),
             content=content,
             memory_type=MemoryType(meta.get("memory_type", MemoryType.DOMAIN_FACT.value)),
             importance=float(meta.get("importance", 0.5)),

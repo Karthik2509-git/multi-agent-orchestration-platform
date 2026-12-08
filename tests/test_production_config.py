@@ -16,6 +16,7 @@ def test_production_placeholder_password_rejected() -> None:
     """Production environment must reject placeholder/default PostgreSQL passwords."""
     with pytest.raises(ValidationError) as exc_info:
         Settings(
+            _env_file=None,
             app_env="production",
             checkpoint_backend="postgres",
             postgres_password="changeme_in_production",
@@ -26,6 +27,7 @@ def test_production_placeholder_password_rejected() -> None:
     # Check other insecure placeholders
     with pytest.raises(ValidationError) as exc_info2:
         Settings(
+            _env_file=None,
             app_env="production",
             checkpoint_backend="postgres",
             postgres_password="postgres_dev_password",
@@ -34,6 +36,7 @@ def test_production_placeholder_password_rejected() -> None:
 
     with pytest.raises(ValidationError) as exc_info3:
         Settings(
+            _env_file=None,
             app_env="production",
             checkpoint_backend="postgres",
             postgres_password="",
@@ -44,6 +47,7 @@ def test_production_placeholder_password_rejected() -> None:
 def test_production_strong_password_accepted() -> None:
     """Production environment accepts strong non-placeholder passwords."""
     prod_settings = Settings(
+        _env_file=None,
         app_env="production",
         checkpoint_backend="postgres",
         postgres_password="V3ry$tr0ngPr0duct10nP@ssw0rd!",

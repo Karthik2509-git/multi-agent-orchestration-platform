@@ -1,5 +1,6 @@
 """Span creation utilities, context propagation, and attribute helpers."""
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, AsyncGenerator, Dict, Generator, Optional
 
@@ -80,6 +81,11 @@ async def trace_span(
     with tracer.start_as_current_span(name, attributes=clean_attrs) as span:
         try:
             yield span
+        except asyncio.CancelledError:
+            span.set_status(Status(StatusCode.ERROR, "Operation cancelled"))
+            span.set_attribute("error.type", "CancelledError")
+            span.set_attribute("cancelled", True)
+            raise
         except Exception as exc:
             record_span_error(span, exc)
             raise
@@ -104,6 +110,11 @@ def trace_span_sync(
     with tracer.start_as_current_span(name, attributes=clean_attrs) as span:
         try:
             yield span
+        except asyncio.CancelledError:
+            span.set_status(Status(StatusCode.ERROR, "Operation cancelled"))
+            span.set_attribute("error.type", "CancelledError")
+            span.set_attribute("cancelled", True)
+            raise
         except Exception as exc:
             record_span_error(span, exc)
             raise

@@ -48,7 +48,7 @@ class CalculatorTool(BaseTool):
             return self._eval_node(node.body)
 
         if isinstance(node, ast.Constant):
-            if isinstance(node.value, (int, float)):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
                 return node.value
             raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
 
@@ -63,13 +63,16 @@ class CalculatorTool(BaseTool):
             # Prevent resource exhaustion via giant exponents
             if op_type == ast.Pow:
                 if abs(right) > 1000:
-                    raise ValueError("Exponent exceeds maximum allowed limit of 1000")
+                    raise ValueError(
+                        "Exponent exceeds maximum allowed limit "
+                        "(exceeds safe calculation ceiling of 1000)"
+                    )
                 if left > 10000 and right > 100:
                     raise ValueError("Base/exponent calculation too large")
 
             # Check division / modulo by zero
             if op_type in (ast.Div, ast.FloorDiv, ast.Mod) and right == 0:
-                raise ZeroDivisionError("Division or modulo by zero is undefined")
+                raise ZeroDivisionError("Division by zero or modulo by zero is undefined")
 
             return self._OPERATORS[op_type](left, right)
 
@@ -80,7 +83,7 @@ class CalculatorTool(BaseTool):
             operand = self._eval_node(node.operand)
             return self._OPERATORS[op_type](operand)
 
-        raise ValueError(f"Unsupported expression syntax: {type(node).__name__}")
+        raise ValueError(f"Unsupported AST syntax node: {type(node).__name__}")
 
     async def execute(self, **kwargs: Any) -> ToolResult:
         """Execute calculation safely."""

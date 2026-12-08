@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 from typing import Any, List, Optional, Union
+from urllib.parse import quote_plus, unquote, urlsplit
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -42,15 +43,96 @@ class Settings(BaseSettings):
             return [origin.strip() for origin in v.split(",") if origin.strip()]
         return v
 
-    # Planned Infrastructure Settings (Reserved for Future Phases)
+    # Authentication & Authorization Settings (Phase E.1)
+    auth_mode: str = "jwt"  # jwt | oidc | dev
+    auth_dev_bypass_enabled: bool = False
+    auth_dev_user_id: str = "dev-operator"
+    auth_dev_tenant_id: str = "default"
+    auth_dev_role: str = "admin"
+    auth_cookie_name: str = "orch_access_token"
+    jwt_secret_key: str = ""
+    jwt_public_key: str = ""
+    jwt_algorithms: Union[List[str], str] = ["HS256"]
+    jwt_issuer: str = ""
+    jwt_audience: str = ""
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_url: str = ""
+    auth_jwks_cache_ttl_seconds: int = 300
+
+    # Phase K: Token Revocation, Rate Limiting & Shared Security Storage
+    jwt_require_jti: bool = False
+    revocation_enabled: bool = True
+    revocation_fail_closed: bool = True
+    revocation_default_ttl_seconds: int = 3600
+    security_storage_backend: str = "auto"  # auto | redis | postgres | memory
+    security_redis_timeout_seconds: float = 1.5
+    rate_limit_enabled: bool = True
+    rate_limit_window_seconds: int = 60
+    rate_limit_default_requests: int = 120
+    rate_limit_orchestration_requests: int = 60
+    rate_limit_upload_requests: int = 30
+    rate_limit_auth_requests: int = 30
+    rate_limit_admin_multiplier: float = 2.0
+    rate_limit_fail_closed: bool = False
+    trusted_proxy_cidrs: Union[List[str], str] = []
+
+    @field_validator("trusted_proxy_cidrs", mode="before")
+    @classmethod
+    def assemble_trusted_proxy_cidrs(cls, v: Union[str, List[str]]) -> List[str]:
+        """Parse comma-separated CIDR strings into a list of trusted proxy ranges."""
+        if isinstance(v, str):
+            return [c.strip() for c in v.split(",") if c.strip()]
+        return [str(c).strip() for c in v if str(c).strip()]
+
+    @field_validator("security_storage_backend", mode="before")
+    @classmethod
+    def validate_security_storage_backend(cls, v: str) -> str:
+        allowed = {"auto", "redis", "postgres", "memory"}
+        normalized = v.strip().lower()
+        if normalized not in allowed:
+            raise ValueError(
+                f"Unsupported SECURITY_STORAGE_BACKEND '{v}'. Allowed: {sorted(allowed)}"
+            )
+        return normalized
+
+    @field_validator("auth_mode", mode="before")
+    @classmethod
+    def validate_auth_mode(cls, v: str) -> str:
+        allowed = {"jwt", "oidc", "dev"}
+        normalized = v.strip().lower()
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported AUTH_MODE '{v}'. Allowed modes: {sorted(allowed)}")
+        return normalized
+
+    @field_validator("auth_dev_role", mode="before")
+    @classmethod
+    def validate_auth_dev_role(cls, v: str) -> str:
+        allowed = {"admin", "operator"}
+        normalized = v.strip().lower()
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported AUTH_DEV_ROLE '{v}'. Allowed roles: {sorted(allowed)}")
+        return normalized
+
+    @field_validator("jwt_algorithms", mode="before")
+    @classmethod
+    def assemble_jwt_algorithms(cls, v: Union[str, List[str]]) -> List[str]:
+        algs = (
+            [a.strip() for a in v.split(",") if a.strip()]
+            if isinstance(v, str)
+            else [str(a).strip() for a in v if str(a).strip()]
+        )
+        if any(a.lower() == "none" for a in algs):
+            raise ValueError("JWT algorithm 'none' is strictly forbidden.")
+        return algs
+
+    # Infrastructure Settings (PostgreSQL Working Memory & Redis)
     postgres_server: str = "localhost"
     postgres_port: int = 5432
     postgres_db: str = "orchestrator_db"
     postgres_user: str = "postgres"
     postgres_password: str = "changeme_in_production"
-    database_url: str = (
-        "postgresql+asyncpg://postgres:changeme_in_production@localhost:5432/orchestrator_db"
-    )
+    database_url: str = ""
 
     redis_host: str = "localhost"
     redis_port: int = 6379
@@ -87,6 +169,7 @@ class Settings(BaseSettings):
 
     # Tool Settings (Phase 2 & Phase 7 Milestone 3)
     tool_http_timeout: float = 10.0
+    tool_execution_timeout: float = 30.0
     tool_http_max_size_bytes: int = 100_000
     allowed_http_domains: Union[List[str], str] = [
         "httpbin.org",
@@ -117,6 +200,14 @@ class Settings(BaseSettings):
             raise ValueError(
                 "TOOL_FAILURE_DISABLE_THRESHOLD exceeds maximum allowed ceiling (100)."
             )
+        return val
+
+    @field_validator("tool_http_timeout", "tool_execution_timeout", mode="before")
+    @classmethod
+    def validate_tool_timeouts(cls, v: Any) -> float:
+        val = float(v)
+        if val <= 0:
+            raise ValueError("Tool timeout must be positive.")
         return val
 
     @field_validator("tool_max_input_size_bytes", "tool_max_output_size_bytes", mode="before")
@@ -209,14 +300,51 @@ class Settings(BaseSettings):
             )
         return normalized
 
+    def build_postgres_dsn(self) -> str:
+        """Construct a URL-encoded PostgreSQL DSN from component fields."""
+        user = quote_plus(self.postgres_user)
+        password = quote_plus(self.postgres_password)
+        db = quote_plus(self.postgres_db)
+        return f"postgresql://{user}:{password}@{self.postgres_server}:{self.postgres_port}/{db}"
+
     @model_validator(mode="after")
-    def validate_production_security(self) -> "Settings":
-        """Enforce strict security boundaries and password safety in production environments."""
+    def assemble_and_validate_database_and_security(self) -> "Settings":
+        """Assemble URL-encoded database_url when omitted and enforce production security."""
+        explicit_db_url = "database_url" in self.model_fields_set and bool(
+            self.database_url and self.database_url.strip()
+        )
+        if not explicit_db_url:
+            self.database_url = self.build_postgres_dsn()
+
         env = self.app_env.strip().lower()
         if env == "production":
             # Force telemetry payload recording off to prevent data leakage
             if self.telemetry_record_payloads:
                 self.telemetry_record_payloads = False
+
+            # Never permit development authentication in production
+            if self.auth_mode == "dev" or self.auth_dev_bypass_enabled:
+                raise ValueError(
+                    "Development authentication bypass cannot be enabled in production environment."
+                )
+
+            if self.jwt_secret_key and len(self.jwt_secret_key) < 32:
+                raise ValueError(
+                    "JWT_SECRET_KEY in production must be at least 32 characters long."
+                )
+
+            if "*" in self.cors_origins:
+                raise ValueError(
+                    "Wildcard '*' CORS_ORIGINS is not permitted in production with credentials."
+                )
+
+            if self.security_storage_backend == "memory" and (
+                self.revocation_enabled or self.rate_limit_enabled
+            ):
+                raise ValueError(
+                    "Process-local SECURITY_STORAGE_BACKEND='memory' is prohibited in production "
+                    "when revocation or rate limiting is enabled."
+                )
 
             # Disallow insecure default or placeholder passwords in production
             insecure_defaults = {
@@ -225,15 +353,52 @@ class Settings(BaseSettings):
                 "password",
                 "",
             }
-            if (
-                self.checkpoint_backend == "postgres"
-                and self.postgres_password.strip().lower() in insecure_defaults
-            ):
-                raise ValueError(
-                    "Insecure default POSTGRES_PASSWORD detected in production environment. "
-                    "A secure, non-default password must be configured."
-                )
+            if self.checkpoint_backend == "postgres":
+                if explicit_db_url:
+                    parsed = urlsplit(self.database_url.strip())
+                    dsn_password = unquote(parsed.password) if parsed.password is not None else ""
+                    if dsn_password.strip().lower() in insecure_defaults:
+                        raise ValueError(
+                            "Insecure default POSTGRES_PASSWORD detected in production "
+                            "DATABASE_URL. A secure, non-default password must be configured."
+                        )
+                if (
+                    not explicit_db_url or "postgres_password" in self.model_fields_set
+                ) and self.postgres_password.strip().lower() in insecure_defaults:
+                    raise ValueError(
+                        "Insecure default POSTGRES_PASSWORD detected in production environment. "
+                        "A secure, non-default password must be configured."
+                    )
         return self
+
+    def validate_production_startup(self) -> None:
+        """Enforce strict runtime authentication readiness before serving production traffic."""
+        if self.app_env.strip().lower() != "production":
+            return
+        if self.auth_mode == "dev" or self.auth_dev_bypass_enabled:
+            raise RuntimeError(
+                "Refusing to start in production with development authentication enabled."
+            )
+        if self.auth_mode == "jwt" and not (self.jwt_secret_key or self.jwt_public_key):
+            raise RuntimeError(
+                "Refusing to start in production: AUTH_MODE='jwt' requires "
+                "JWT_SECRET_KEY or JWT_PUBLIC_KEY."
+            )
+        if self.auth_mode == "oidc" and (not self.oidc_issuer or not self.oidc_audience):
+            raise RuntimeError(
+                "Refusing to start in production: AUTH_MODE='oidc' requires "
+                "OIDC_ISSUER and OIDC_AUDIENCE."
+            )
+        if self.security_storage_backend == "redis" and not self.redis_url.strip():
+            raise RuntimeError(
+                "Refusing to start in production: SECURITY_STORAGE_BACKEND='redis' requires "
+                "a non-empty REDIS_URL."
+            )
+        if self.security_storage_backend == "postgres" and self.checkpoint_backend != "postgres":
+            raise RuntimeError(
+                "Refusing to start in production: SECURITY_STORAGE_BACKEND='postgres' requires "
+                "CHECKPOINT_BACKEND='postgres'."
+            )
 
 
 @lru_cache

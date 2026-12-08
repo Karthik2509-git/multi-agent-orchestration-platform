@@ -5,7 +5,7 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 
-from src.app.core.config import Settings
+from src.app.core.config import Settings, get_settings
 from src.app.llm.providers.mock import MockLLMProvider
 from src.app.main import create_app
 from src.app.models.schemas.llm import LLMResponse
@@ -17,7 +17,12 @@ from src.app.rag.service import RAGService, get_rag_service
 @pytest.fixture
 def mock_rag_app():
     """Create test application with isolated RAGService dependency override."""
-    settings = Settings(rag_enabled=True, rag_embedding_provider="mock")
+    settings = Settings(
+        rag_enabled=True,
+        rag_embedding_provider="mock",
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
+    )
     store = ChromaVectorStore(collection_name="test_api_kb", ephemeral=True)
     embedder = MockEmbeddingProvider(dimension=16)
     mock_llm = MockLLMProvider(
@@ -36,6 +41,7 @@ def mock_rag_app():
     )
 
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_rag_service] = lambda: rag_service
     return app, rag_service
 

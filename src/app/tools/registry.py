@@ -1,3 +1,4 @@
+import asyncio
 import time
 from typing import Any, Dict, List, Optional
 
@@ -11,7 +12,11 @@ from src.app.observability import (
     trace_tool_execution,
 )
 from src.app.tools.base import BaseTool, ToolResult
-from src.app.tools.execution_context import ToolExecutionContext
+from src.app.tools.execution_context import (
+    ToolExecutionContext,
+    reset_current_tool_context,
+    set_current_tool_context,
+)
 from src.app.tools.guardrails import ToolGuardrails
 
 logger = get_logger(__name__)
@@ -24,17 +29,23 @@ class ToolRegistry:
         self,
         guardrails: Optional[ToolGuardrails] = None,
         mock_tool_results: Optional[Dict[str, Any]] = None,
+        tool_timeout_seconds: Optional[float] = 30.0,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {}
         self.guardrails = guardrails or ToolGuardrails()
         self._mock_tool_results: Dict[str, Any] = dict(mock_tool_results or {})
+        self.tool_timeout_seconds = tool_timeout_seconds
 
     def fork(self, mock_tool_results: Optional[Dict[str, Any]] = None) -> "ToolRegistry":
         """Create an isolated clone of this registry with optional mock tool overrides."""
         new_mocks = dict(self._mock_tool_results)
         if mock_tool_results:
             new_mocks.update(mock_tool_results)
-        cloned = ToolRegistry(guardrails=self.guardrails, mock_tool_results=new_mocks)
+        cloned = ToolRegistry(
+            guardrails=self.guardrails,
+            mock_tool_results=new_mocks,
+            tool_timeout_seconds=self.tool_timeout_seconds,
+        )
         for tool in self._tools.values():
             cloned.register(tool)
         return cloned
@@ -116,6 +127,49 @@ class ToolRegistry:
         ) as span:
             start_time = time.perf_counter()
 
+            # 1b. Enforce caller RBAC permissions for MCP and sensitive tools
+            if ctx.enforce_permissions:
+                if tool_type == "mcp" and "mcp:execute" not in ctx.user_permissions:
+                    duration_s = time.perf_counter() - start_time
+                    set_span_attributes(
+                        span,
+                        {"status": "error", "error_category": "authorization_error"},
+                    )
+                    record_tool_call(tool_name=name, tool_type=tool_type, status="error")
+                    record_tool_latency(
+                        tool_name=name, tool_type=tool_type, duration_seconds=duration_s
+                    )
+                    record_tool_failure(tool_name=name, error="authorization_error")
+                    return ToolResult(
+                        success=False,
+                        error=(
+                            f"Unauthorized: missing permission 'mcp:execute' for MCP tool '{name}'."
+                        ),
+                        error_category="authorization_error",
+                    )
+                if (
+                    getattr(tool, "requires_sensitive_permission", False)
+                    and "tool:sensitive" not in ctx.user_permissions
+                ):
+                    duration_s = time.perf_counter() - start_time
+                    set_span_attributes(
+                        span,
+                        {"status": "error", "error_category": "authorization_error"},
+                    )
+                    record_tool_call(tool_name=name, tool_type=tool_type, status="error")
+                    record_tool_latency(
+                        tool_name=name, tool_type=tool_type, duration_seconds=duration_s
+                    )
+                    record_tool_failure(tool_name=name, error="authorization_error")
+                    return ToolResult(
+                        success=False,
+                        error=(
+                            f"Unauthorized: missing permission 'tool:sensitive' "
+                            f"for sensitive tool '{name}'."
+                        ),
+                        error_category="authorization_error",
+                    )
+
             # 2, 3, 4. Check disabled state, global budget, and reserve attempt
             blocked_result = await ctx.check_and_reserve(name)
             if blocked_result is not None:
@@ -184,8 +238,22 @@ class ToolRegistry:
                         result = ToolResult(success=True, data=raw_mock)
                     is_mocked = True
                 else:
-                    logger.info("Executing tool '%s' with arguments: %s", name, arguments)
-                    result = await tool.execute(**arguments)
+                    logger.info(
+                        "Executing tool '%s' (arg_keys=%s)",
+                        name,
+                        sorted(arguments.keys()),
+                    )
+                    ctx_token = set_current_tool_context(ctx)
+                    try:
+                        if self.tool_timeout_seconds is not None and self.tool_timeout_seconds > 0:
+                            result = await asyncio.wait_for(
+                                tool.execute(**arguments),
+                                timeout=self.tool_timeout_seconds,
+                            )
+                        else:
+                            result = await tool.execute(**arguments)
+                    finally:
+                        reset_current_tool_context(ctx_token)
 
                 duration_s = time.perf_counter() - start_time
                 duration_ms = round(duration_s * 1000, 2)
@@ -221,6 +289,34 @@ class ToolRegistry:
                         error=result.error_category or result.error or "execution_error",
                     )
                 return result
+            except asyncio.TimeoutError as timeout_err:
+                duration_s = time.perf_counter() - start_time
+                duration_ms = round(duration_s * 1000, 2)
+                logger.warning(
+                    "Tool '%s' timed out after %.2fs",
+                    name,
+                    self.tool_timeout_seconds or duration_s,
+                )
+                await ctx.record_execution_result(name, success=False)
+                record_span_error(span, timeout_err)
+                set_span_attributes(
+                    span,
+                    {
+                        "status": "error",
+                        "duration_ms": duration_ms,
+                        "error_category": "timeout",
+                    },
+                )
+                record_tool_call(tool_name=name, tool_type=tool_type, status="error")
+                record_tool_latency(
+                    tool_name=name, tool_type=tool_type, duration_seconds=duration_s
+                )
+                record_tool_failure(tool_name=name, error="timeout")
+                return ToolResult(
+                    success=False,
+                    error=f"Tool '{name}' timed out after {self.tool_timeout_seconds}s.",
+                    error_category="timeout",
+                )
             except Exception as e:
                 duration_s = time.perf_counter() - start_time
                 duration_ms = round(duration_s * 1000, 2)

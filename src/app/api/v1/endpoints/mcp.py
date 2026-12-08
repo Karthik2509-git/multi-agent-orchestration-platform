@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, status
 
+from src.app.auth import AuthenticatedUser, Permission, require_permission
 from src.app.core.logging import get_logger
 from src.app.models.schemas.mcp import MCPHealthResponse, MCPToolsListResponse
 from src.app.services.mcp_service import MCPService, get_mcp_service
@@ -19,6 +20,7 @@ router = APIRouter()
     description="Returns configuration and connection status of the MCP subsystem and servers.",
 )
 async def get_mcp_health(
+    _current_user: AuthenticatedUser = Depends(require_permission(Permission.MCP_READ)),
     mcp_service: MCPService = Depends(get_mcp_service),
 ) -> MCPHealthResponse:
     """Return MCP subsystem health status."""
@@ -33,6 +35,7 @@ async def get_mcp_health(
     description="Returns all approved tools discovered across configured MCP servers.",
 )
 async def list_mcp_tools(
+    _current_user: AuthenticatedUser = Depends(require_permission(Permission.MCP_READ)),
     mcp_service: MCPService = Depends(get_mcp_service),
 ) -> MCPToolsListResponse:
     """Return discovered tools grouped by configured MCP servers."""

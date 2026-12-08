@@ -155,62 +155,66 @@ class RAGService:
         system_prompt: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute full RAG generation pipeline: retrieval -> context -> answer + citations."""
-        results = await self.retrieve(
-            query=query_text,
-            top_k=top_k,
-            filter_metadata=filter_metadata,
-        )
+        from src.app.observability import trace_span
 
-        citations: List[Citation] = []
-        context_blocks: List[str] = []
-
-        for idx, res in enumerate(results, start=1):
-            source = str(res.metadata.get("source", res.metadata.get("filename", "unknown")))
-            page = res.metadata.get("page_number")
-            snippet = res.content[:200] + ("..." if len(res.content) > 200 else "")
-
-            citations.append(
-                Citation(
-                    document_id=res.document_id,
-                    source=source,
-                    page_number=page,
-                    chunk_id=res.chunk_id,
-                    score=res.score,
-                    snippet=snippet,
-                )
+        k = top_k or self.settings.rag_default_top_k
+        async with trace_span("rag.query", attributes={"top_k": k}):
+            results = await self.retrieve(
+                query=query_text,
+                top_k=k,
+                filter_metadata=filter_metadata,
             )
 
-            header = f"[Source {idx}: {source}" + (f", Page {page}" if page else "") + "]"
-            context_blocks.append(f"{header}\n{res.content}")
+            citations: List[Citation] = []
+            context_blocks: List[str] = []
 
-        context_str = (
-            "\n\n".join(context_blocks) if context_blocks else "No relevant documents found."
-        )
+            for idx, res in enumerate(results, start=1):
+                source = str(res.metadata.get("source", res.metadata.get("filename", "unknown")))
+                page = res.metadata.get("page_number")
+                snippet = res.content[:200] + ("..." if len(res.content) > 200 else "")
 
-        default_system = (
-            "You are a factual knowledge assistant. Use ONLY the provided context to answer. "
-            "If the context does not contain enough information to answer the question, "
-            "state clearly that you do not know based on the provided documents. Always cite."
-        )
+                citations.append(
+                    Citation(
+                        document_id=res.document_id,
+                        source=source,
+                        page_number=page,
+                        chunk_id=res.chunk_id,
+                        score=res.score,
+                        snippet=snippet,
+                    )
+                )
 
-        user_content = f"Context:\n{context_str}\n\nQuestion: {query_text}"
+                header = f"[Source {idx}: {source}" + (f", Page {page}" if page else "") + "]"
+                context_blocks.append(f"{header}\n{res.content}")
 
-        messages = [
-            {"role": "system", "content": system_prompt or default_system},
-            {"role": "user", "content": user_content},
-        ]
+            context_str = (
+                "\n\n".join(context_blocks) if context_blocks else "No relevant documents found."
+            )
 
-        llm = self.llm_provider or get_llm_provider(self.settings)
-        response = await llm.generate(messages=messages)
+            default_system = (
+                "You are a factual knowledge assistant. Use ONLY the provided context to answer. "
+                "If the context does not contain enough information to answer the question, "
+                "state clearly that you do not know based on the provided documents. Always cite."
+            )
 
-        return {
-            "query": query_text,
-            "answer": response.content,
-            "citations": [c.model_dump() for c in citations],
-            "retrieved_chunks": [r.model_dump() for r in results],
-            "model": response.model,
-            "usage": getattr(response, "usage", None),
-        }
+            user_content = f"Context:\n{context_str}\n\nQuestion: {query_text}"
+
+            messages = [
+                {"role": "system", "content": system_prompt or default_system},
+                {"role": "user", "content": user_content},
+            ]
+
+            llm = self.llm_provider or get_llm_provider(self.settings)
+            response = await llm.generate(messages=messages)
+
+            return {
+                "query": query_text,
+                "answer": response.content,
+                "citations": [c.model_dump() for c in citations],
+                "retrieved_chunks": [r.model_dump() for r in results],
+                "model": response.model,
+                "usage": getattr(response, "usage", None),
+            }
 
     async def delete_document(self, document_id: str) -> int:
         """Delete all chunks for a document."""
@@ -235,15 +239,21 @@ class RAGService:
 
 # Global singleton instance for application runtime
 _rag_service_instance: Optional[RAGService] = None
+_rag_service_key: Optional[tuple] = None
 
 
 def get_rag_service(
     settings: Optional[Settings] = Depends(get_settings),
 ) -> RAGService:
     """Factory providing singleton RAGService for the runtime application."""
-    global _rag_service_instance
-    if _rag_service_instance is None:
-        app_settings = settings or get_settings()
+    global _rag_service_instance, _rag_service_key
+    app_settings = settings or get_settings()
+    key = (
+        app_settings.rag_collection_name,
+        app_settings.rag_persist_directory,
+        app_settings.rag_embedding_provider,
+    )
+    if _rag_service_instance is None or _rag_service_key != key:
         from src.app.rag.chroma_store import ChromaVectorStore
 
         vector_store = ChromaVectorStore(
@@ -254,10 +264,12 @@ def get_rag_service(
             vector_store=vector_store,
             settings=app_settings,
         )
+        _rag_service_key = key
     return _rag_service_instance
 
 
 def reset_rag_service() -> None:
     """Reset the singleton instance (primarily for testing)."""
-    global _rag_service_instance
+    global _rag_service_instance, _rag_service_key
     _rag_service_instance = None
+    _rag_service_key = None

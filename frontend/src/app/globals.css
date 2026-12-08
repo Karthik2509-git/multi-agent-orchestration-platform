@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --studio-canvas: #090b0f;
+  --studio-surface-1: #0f131a;
+  --studio-surface-2: #161b24;
+  --studio-surface-3: #1e2532;
+  --studio-border: rgba(148, 163, 184, 0.14);
+  --studio-border-strong: rgba(148, 163, 184, 0.24);
+  --studio-text-primary: #f1f5f9;
+  --studio-text-secondary: #94a3b8;
+  --studio-text-muted: #64748b;
+  --studio-accent-cyan: #38bdf8;
+  --studio-accent-emerald: #22c55e;
+  --studio-accent-amber: #f59e0b;
+  --studio-accent-crimson: #ef4444;
+  --studio-accent-violet: #a78bfa;
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@theme inline {
+  --color-canvas: var(--studio-canvas);
+  --color-surface-1: var(--studio-surface-1);
+  --color-surface-2: var(--studio-surface-2);
+  --color-surface-3: var(--studio-surface-3);
+  --color-border-subtle: var(--studio-border);
+  --color-border-strong: var(--studio-border-strong);
+  --color-accent-cyan: var(--studio-accent-cyan);
+  --color-accent-emerald: var(--studio-accent-emerald);
+  --color-accent-amber: var(--studio-accent-amber);
+  --color-accent-crimson: var(--studio-accent-crimson);
+  --color-accent-violet: var(--studio-accent-violet);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+* {
+  border-color: var(--studio-border);
+}
+
+html,
+body {
+  background-color: var(--studio-canvas);
+  color: var(--studio-text-primary);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.studio-grid-bg {
+  background-image:
+    radial-gradient(circle at 18% 0%, rgba(56, 189, 248, 0.06), transparent 42%),
+    radial-gradient(circle at 86% 10%, rgba(167, 139, 250, 0.05), transparent 36%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--studio-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.36);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* XYFlow dark graphite overrides matching Studio surface tokens */
+.react-flow__controls {
+  background: #0f131a;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 0.5rem;
+  box-shadow: 0 10px 25px -10px rgba(0, 0, 0, 0.7);
+}
+
+.react-flow__controls-button {
+  background: #0f131a !important;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14) !important;
+  color: #cbd5e1 !important;
+  fill: #cbd5e1 !important;
+}
+
+.react-flow__controls-button:hover {
+  background: #161b24 !important;
+  color: #38bdf8 !important;
+  fill: #38bdf8 !important;
+}
+
+@media (max-width: 639px) {
+  .react-flow__controls-button {
+    width: 34px !important;
+    height: 34px !important;
+    padding: 6px !important;
+  }
+}
+
+.react-flow__attribution {
+  display: none;
+}

@@ -153,6 +153,26 @@ class ChromaVectorStore(VectorStore):
 
         return retrieval_results
 
+    def _refresh_collection(self) -> None:
+        """Re-acquire or recreate the target Chroma collection handle."""
+        if self._client is None:
+            self._init_client()
+            return
+        self._collection = self._client.get_or_create_collection(
+            name=self.collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    def _run_with_collection_retry(self, fn):
+        """Run a collection call, refreshing the handle if the collection was recreated."""
+        try:
+            return fn()
+        except Exception as exc:
+            if "error finding id" in str(exc).lower() or "does not exist" in str(exc).lower():
+                self._refresh_collection()
+                return fn()
+            raise
+
     async def delete_document(self, document_id: str) -> int:
         """Delete all chunks belonging to a document ID."""
 
@@ -166,7 +186,7 @@ class ChromaVectorStore(VectorStore):
                 self._collection.delete(where={"document_id": document_id})
             return count
 
-        deleted_count = await asyncio.to_thread(_delete)
+        deleted_count = await asyncio.to_thread(lambda: self._run_with_collection_retry(_delete))
         logger.info(f"Deleted {deleted_count} chunks for document_id '{document_id}'")
         return deleted_count
 
@@ -182,7 +202,7 @@ class ChromaVectorStore(VectorStore):
                 include=["documents", "metadatas", "embeddings"],
             )
 
-        data = await asyncio.to_thread(_get)
+        data = await asyncio.to_thread(lambda: self._run_with_collection_retry(_get))
         if not data or not data.get("ids"):
             return []
 
@@ -228,6 +248,8 @@ class ChromaVectorStore(VectorStore):
                     "page_count": c.metadata.get("page_count", 1),
                     "chunk_count": 0,
                     "created_at": c.metadata.get("created_at"),
+                    "owner_id": c.metadata.get("owner_id"),
+                    "tenant_id": c.metadata.get("tenant_id"),
                 }
             doc_map[doc_id]["chunk_count"] += 1
 

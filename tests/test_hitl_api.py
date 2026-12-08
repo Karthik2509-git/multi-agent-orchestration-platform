@@ -17,6 +17,8 @@ def test_hitl_api_pause_and_resume_flow():
         checkpoint_backend="memory",
         memory_enabled=False,
         rag_embedding_provider="mock",
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
 
     mock_llm = MockLLMProvider(

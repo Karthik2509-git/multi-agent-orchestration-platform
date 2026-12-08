@@ -1,0 +1,56 @@
+# Reproducible Benchmark & Load Testing Configuration
+# Offline MockLLMProvider is strictly enforced by default. Real external LLM
+# providers are NEVER invoked unless explicitly enabled both in config and via
+# the CLI --allow-real-provider flag.
+
+provider: mock
+allow_real_provider: false
+embedding_provider: mock
+probe_local_onnx: true
+
+iterations: 15
+warmup_iterations: 3
+
+mock_provider:
+  simulated_latency_ms: 0.0
+
+real_providers:
+  openrouter:
+    enabled: false
+    model: "openai/gpt-4o-mini"
+  gemini:
+    enabled: false
+    model: "gemini-2.5-flash"
+  groq:
+    enabled: false
+    model: "llama-3.3-70b-versatile"
+  openai:
+    enabled: false
+    model: "gpt-4o-mini"
+
+rag:
+  dataset_sizes: [100, 500, 1000]
+  top_k_values: [3, 5, 10]
+  queries_per_size: 10
+
+concurrency:
+  levels: [1, 5, 10, 25]
+  requests_per_level: 25
+  max_requests_cap: 200
+  timeout_seconds: 10.0
+
+failure_recovery:
+  slow_llm_delay_seconds: 0.12
+  timeout_seconds: 0.04
+  iterations: 5
+
+regression:
+  p50_regression_pct: 15.0
+  p95_regression_pct: 20.0
+  throughput_drop_pct: 15.0
+  max_error_rate_increase: 0.02
+  min_absolute_delta_ms: 1.0
+
+paths:
+  output_dir: "benchmarks/results/local"
+  baseline_path: "benchmarks/results/phase_h_baseline.json"

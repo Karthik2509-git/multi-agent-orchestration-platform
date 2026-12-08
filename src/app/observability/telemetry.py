@@ -1,8 +1,10 @@
 """Centralized OpenTelemetry provider initialization and lifecycle management."""
 
-from typing import Any, List, Optional, Sequence
+import threading
+from typing import Any, List, Optional, Sequence, Tuple
 
 from opentelemetry import metrics, trace
+from opentelemetry.context import Context
 from opentelemetry.propagate import set_global_textmap
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import (
@@ -12,10 +14,11 @@ from opentelemetry.sdk.metrics.export import (
     PeriodicExportingMetricReader,
 )
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import (
     ConsoleSpanExporter,
     SimpleSpanProcessor,
+    SpanExporter,
     SpanExportResult,
 )
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -42,17 +45,106 @@ class BoundedInMemorySpanExporter(InMemorySpanExporter):
         return result
 
 
+class _SafeSpanExporter(SpanExporter):
+    """Wraps a SpanExporter so exporter exceptions never crash request execution."""
+
+    def __init__(self, inner: SpanExporter) -> None:
+        self._inner = inner
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        try:
+            return self._inner.export(spans)
+        except Exception as exc:
+            logger.warning("Telemetry span export failed safely: %s", type(exc).__name__)
+            return SpanExportResult.FAILURE
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        try:
+            return self._inner.force_flush(timeout_millis)
+        except Exception as exc:
+            logger.warning("Telemetry span exporter flush failed: %s", type(exc).__name__)
+            return False
+
+    def shutdown(self) -> None:
+        try:
+            self._inner.shutdown()
+        except Exception as exc:
+            logger.warning("Telemetry span exporter shutdown failed: %s", type(exc).__name__)
+
+
+class _DelegatingSpanProcessor(SpanProcessor):
+    """Swappable SpanProcessor allowing safe lifecycle cycles on a global TracerProvider."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._delegate: Optional[SpanProcessor] = None
+
+    def set_delegate(self, processor: Optional[SpanProcessor]) -> None:
+        with self._lock:
+            previous = self._delegate
+            self._delegate = processor
+        if previous is not None:
+            self._flush_and_close(previous)
+
+    def clear_delegate(self) -> None:
+        self.set_delegate(None)
+
+    def _flush_and_close(self, processor: SpanProcessor) -> None:
+        try:
+            processor.force_flush()
+        except Exception as exc:
+            logger.warning("Telemetry span processor flush failed: %s", type(exc).__name__)
+        try:
+            processor.shutdown()
+        except Exception as exc:
+            logger.warning("Telemetry span processor shutdown failed: %s", type(exc).__name__)
+
+    def on_start(self, span: Span, parent_context: Optional[Context] = None) -> None:
+        with self._lock:
+            delegate = self._delegate
+        if delegate is not None:
+            try:
+                delegate.on_start(span, parent_context)
+            except Exception as exc:
+                logger.warning("Telemetry on_start error: %s", type(exc).__name__)
+
+    def on_end(self, span: ReadableSpan) -> None:
+        with self._lock:
+            delegate = self._delegate
+        if delegate is not None:
+            try:
+                delegate.on_end(span)
+            except Exception as exc:
+                logger.warning("Telemetry on_end error: %s", type(exc).__name__)
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        with self._lock:
+            delegate = self._delegate
+        if delegate is None:
+            return True
+        try:
+            return delegate.force_flush(timeout_millis)
+        except Exception as exc:
+            logger.warning("Telemetry force_flush error: %s", type(exc).__name__)
+            return False
+
+    def shutdown(self) -> None:
+        self.clear_delegate()
+
+
 class TelemetryManager:
     """Manages TracerProvider and MeterProvider lifecycle, exporters, and in-memory buffers."""
 
     def __init__(self) -> None:
         self._tracer_provider: Optional[TracerProvider] = None
+        self._delegating_processor: Optional[_DelegatingSpanProcessor] = None
         self._meter_provider: Optional[MeterProvider] = None
         self._in_memory_exporter: Optional[BoundedInMemorySpanExporter] = None
         self._in_memory_metric_reader: Optional[InMemoryMetricReader] = None
         self._enabled: bool = False
         self._service_name: str = "multi-agent-orchestrator"
         self._record_payloads: bool = False
+        self._config_key: Optional[Tuple[Any, ...]] = None
 
     @property
     def is_enabled(self) -> bool:
@@ -79,13 +171,34 @@ class TelemetryManager:
 
         if not app_settings.telemetry_enabled:
             logger.info("Telemetry is disabled by configuration.")
-            self._enabled = False
+            if self._enabled:
+                self.shutdown()
+            else:
+                self._enabled = False
+                self._config_key = None
             return
 
         try:
+            exporter_mode = app_settings.telemetry_exporter.lower()
+            app_env = getattr(app_settings, "app_env", "development") or "development"
+            new_config_key = (
+                app_settings.telemetry_service_name,
+                app_settings.app_version,
+                app_env,
+                exporter_mode,
+                app_settings.telemetry_record_payloads,
+                app_settings.telemetry_max_in_memory_spans,
+            )
+
+            # Prevent duplicate initialization when already active with identical configuration
+            if self._enabled and self._config_key == new_config_key:
+                logger.debug(
+                    "Telemetry already initialized with matching config; skipping re-init."
+                )
+                return
+
             self._service_name = app_settings.telemetry_service_name
             self._record_payloads = app_settings.telemetry_record_payloads
-            app_env = getattr(app_settings, "app_env", "development") or "development"
 
             resource = Resource.create(
                 {
@@ -95,50 +208,63 @@ class TelemetryManager:
                 }
             )
 
-            exporter_mode = app_settings.telemetry_exporter.lower()
-
             if self._tracer_provider is None:
+                delegator = _DelegatingSpanProcessor()
                 provider = TracerProvider(resource=resource)
+                provider.add_span_processor(delegator)
+                trace.set_tracer_provider(provider)
+                set_global_textmap(TraceContextTextMapPropagator())
+                self._delegating_processor = delegator
+                self._tracer_provider = provider
 
-                # Configure trace exporter according to settings
+            if self._delegating_processor is not None:
                 if exporter_mode == "memory":
                     self._in_memory_exporter = BoundedInMemorySpanExporter(
                         max_spans=app_settings.telemetry_max_in_memory_spans
                     )
-                    provider.add_span_processor(SimpleSpanProcessor(self._in_memory_exporter))
+                    self._delegating_processor.set_delegate(
+                        SimpleSpanProcessor(_SafeSpanExporter(self._in_memory_exporter))
+                    )
                     logger.info(
                         "Initialized in-memory span exporter (max_spans=%d).",
                         app_settings.telemetry_max_in_memory_spans,
                     )
                 elif exporter_mode == "console":
-                    provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+                    self._in_memory_exporter = None
+                    self._delegating_processor.set_delegate(
+                        SimpleSpanProcessor(_SafeSpanExporter(ConsoleSpanExporter()))
+                    )
                     logger.info("Initialized console span exporter.")
-                elif exporter_mode == "none":
+                else:
+                    self._in_memory_exporter = None
+                    self._delegating_processor.clear_delegate()
                     logger.info("Initialized TracerProvider with no active exporter.")
 
-                # Register as global tracer provider
-                trace.set_tracer_provider(provider)
-                self._tracer_provider = provider
+            # Replace any prior MeterProvider cleanly on reconfiguration
+            if self._meter_provider is not None:
+                try:
+                    self._meter_provider.shutdown()
+                except Exception as exc:
+                    logger.warning("Prior MeterProvider shutdown failed: %s", type(exc).__name__)
+                self._meter_provider = None
+                self._in_memory_metric_reader = None
 
-                # Register W3C TraceContext propagator
-                set_global_textmap(TraceContextTextMapPropagator())
+            metric_readers = []
+            if exporter_mode == "memory":
+                self._in_memory_metric_reader = InMemoryMetricReader()
+                metric_readers.append(self._in_memory_metric_reader)
+                logger.info("Initialized in-memory metric reader.")
+            elif exporter_mode == "console":
+                metric_readers.append(PeriodicExportingMetricReader(ConsoleMetricExporter()))
+                logger.info("Initialized console metric exporter.")
+            elif exporter_mode == "none":
+                logger.info("Initialized MeterProvider with no active metric reader.")
 
-            if self._meter_provider is None:
-                metric_readers = []
-                if exporter_mode == "memory":
-                    self._in_memory_metric_reader = InMemoryMetricReader()
-                    metric_readers.append(self._in_memory_metric_reader)
-                    logger.info("Initialized in-memory metric reader.")
-                elif exporter_mode == "console":
-                    metric_readers.append(PeriodicExportingMetricReader(ConsoleMetricExporter()))
-                    logger.info("Initialized console metric exporter.")
-                elif exporter_mode == "none":
-                    logger.info("Initialized MeterProvider with no active metric reader.")
+            meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)
+            metrics.set_meter_provider(meter_provider)
+            self._meter_provider = meter_provider
 
-                meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)
-                metrics.set_meter_provider(meter_provider)
-                self._meter_provider = meter_provider
-
+            self._config_key = new_config_key
             self._enabled = True
             logger.info(
                 "OpenTelemetry tracing and metrics initialized for service '%s'.",
@@ -146,22 +272,35 @@ class TelemetryManager:
             )
         except Exception as e:
             logger.warning(
-                "Failed to initialize OpenTelemetry telemetry: %s. Continuing without telemetry.", e
+                "Failed to initialize OpenTelemetry telemetry: %s. Continuing without telemetry.",
+                e,
             )
             self._enabled = False
+            self._config_key = None
 
     def shutdown(self) -> None:
-        """Flush and reset active telemetry state."""
-        if self._in_memory_exporter:
-            self._in_memory_exporter.clear()
-        if self._meter_provider:
+        """Flush buffered spans/metrics and reset active telemetry state."""
+        if self._delegating_processor is not None:
+            self._delegating_processor.clear_delegate()
+        if self._in_memory_exporter is not None:
+            try:
+                self._in_memory_exporter.clear()
+            except Exception as exc:
+                logger.warning("In-memory span exporter clear failed: %s", type(exc).__name__)
+            self._in_memory_exporter = None
+        if self._meter_provider is not None:
+            try:
+                self._meter_provider.force_flush()
+            except Exception as exc:
+                logger.warning("MeterProvider force_flush failed: %s", type(exc).__name__)
             try:
                 self._meter_provider.shutdown()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("MeterProvider shutdown failed: %s", type(exc).__name__)
             self._meter_provider = None
         self._in_memory_metric_reader = None
         self._enabled = False
+        self._config_key = None
         logger.info("Telemetry manager shutdown complete.")
 
     def get_tracer(self, name: str = "multi_agent_orchestrator") -> trace.Tracer:

@@ -139,7 +139,9 @@ _mcp_service_instance: Optional[MCPService] = None
 def get_mcp_service(settings: Optional[Settings] = None) -> MCPService:
     """Retrieve or create the global MCPService instance."""
     global _mcp_service_instance
-    if _mcp_service_instance is None:
+    if _mcp_service_instance is None or (
+        settings is not None and _mcp_service_instance.settings.mcp_enabled != settings.mcp_enabled
+    ):
         current_settings = settings or get_settings()
         _mcp_service_instance = MCPService(settings=current_settings)
     return _mcp_service_instance

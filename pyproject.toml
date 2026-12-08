@@ -24,6 +24,7 @@ dependencies = [
     "uvicorn[standard]>=0.28.0,<1.0.0",
     "pydantic>=2.6.0,<3.0.0",
     "pydantic-settings>=2.2.0,<3.0.0",
+    "PyJWT[crypto]>=2.8.0,<3.0.0",
     "httpx>=0.27.0,<1.0.0",
     "openai>=1.14.0,<2.0.0",
     "google-genai>=2.23.0",
@@ -54,6 +55,15 @@ python_files = ["test_*.py"]
 python_functions = ["test_*"]
 asyncio_mode = "auto"
 addopts = "-p no:cacheprovider"
+markers = [
+    "unit: Fast isolated unit tests with mocked dependencies",
+    "api: FastAPI endpoint integration tests via TestClient",
+    "service_backed: Integration tests backed by real persisted services (ChromaDB, in-process MCP, Postgres when available)",
+    "e2e: End-to-end workflow tests across auth, routing, tools, HITL, persistence, and observability",
+    "benchmark: Performance benchmark framework and metric tests",
+    "performance: Scenario performance measurement tests",
+    "load: Concurrent API capacity and load stress tests",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
 ]

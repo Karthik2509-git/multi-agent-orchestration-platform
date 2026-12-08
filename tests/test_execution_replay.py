@@ -6,7 +6,6 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from src.app.core.config import Settings
 from src.app.llm.providers.mock import MockLLMProvider
-from src.app.main import app
 from src.app.models.schemas.llm import LLMResponse
 from src.app.observability import trace_span
 from src.app.replay.models import (
@@ -448,23 +447,22 @@ def test_security_rejection_of_executable_code():
 # ============================================================================
 
 
-def test_api_replay_endpoint():
+def test_api_replay_endpoint(client: TestClient):
     """Test POST /api/v1/orchestration/replay endpoint via TestClient."""
-    with TestClient(app) as client:
-        # 1. 404 on missing source thread
-        resp = client.post(
-            "/api/v1/orchestration/replay",
-            json={"source_thread_id": "missing_thread_999"},
-        )
-        assert resp.status_code == 404
-        assert "not found" in resp.json()["detail"].lower()
+    # 1. 404 on missing source thread
+    resp = client.post(
+        "/api/v1/orchestration/replay",
+        json={"source_thread_id": "missing_thread_999"},
+    )
+    assert resp.status_code == 404
+    assert "not found" in resp.json()["detail"].lower()
 
-        # 2. 422 on invalid modification (e.g. invalid route)
-        bad_resp = client.post(
-            "/api/v1/orchestration/replay",
-            json={
-                "source_thread_id": "thread_1",
-                "modifications": {"supervisor_route_override": "evil_node"},
-            },
-        )
-        assert bad_resp.status_code == 422
+    # 2. 422 on invalid modification (e.g. invalid route)
+    bad_resp = client.post(
+        "/api/v1/orchestration/replay",
+        json={
+            "source_thread_id": "thread_1",
+            "modifications": {"supervisor_route_override": "evil_node"},
+        },
+    )
+    assert bad_resp.status_code == 422

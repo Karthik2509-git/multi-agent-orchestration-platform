@@ -30,6 +30,8 @@ def get_test_settings() -> Settings:
         rag_persist_directory=None,
         memory_persist_directory=None,
         memory_similarity_threshold=0.0,
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
 
 

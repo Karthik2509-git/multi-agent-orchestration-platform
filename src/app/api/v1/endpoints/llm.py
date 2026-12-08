@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, status
 
+from src.app.auth import AuthenticatedUser, Permission, require_permission
 from src.app.core.config import Settings, get_settings
 from src.app.models.schemas.provider import ProviderDetail, ProviderStatusResponse
 
@@ -16,6 +17,7 @@ router = APIRouter()
     description="Inspect supported LLM providers, active selection, and configuration readiness.",
 )
 async def get_providers_status(
+    _current_user: AuthenticatedUser = Depends(require_permission(Permission.SYSTEM_READ)),
     settings: Settings = Depends(get_settings),
 ) -> ProviderStatusResponse:
     """Return status and configured models for all supported providers without exposing secrets."""

@@ -1,170 +1,180 @@
 # Architecture Diagrams
 
-This document collects architectural and sequence diagrams illustrating key platform subsystems.
+All diagrams below are derived directly from the implemented codebase (`src/app/`, `Dockerfile`, `docker-compose.yml`, and `docker-compose.prod.yml`).
 
 ---
 
-## 1. Multi-Agent Orchestration Topology
-
-```mermaid
-flowchart TD
-    Start([User Request]) --> Sup[Supervisor Agent]
-
-    subgraph Routing ["Routing & Evaluation"]
-        Sup --> Decision{Next Action?}
-        Decision -->|Research Needed| R[Research Agent]
-        Decision -->|Computation Needed| D[Data Agent]
-        Decision -->|Code Analysis Needed| C[Code Agent]
-        Decision -->|Sensitive / Low Confidence| AG[Approval Gate Node]
-        Decision -->|All Goals Met| F[Final Agent]
-    end
-
-    subgraph Specialist Execution
-        R --> TR[Tool Registry]
-        D --> TR
-        C -->|Static Analysis Only| Done[No Tools]
-        TR --> Native[Native Tools / RAG]
-        TR --> MCP[MCP Adapter]
-    end
-
-    subgraph State Feedback
-        R --> Sup
-        D --> Sup
-        C --> Sup
-        AG -->|Human Resumed| Sup
-    end
-
-    F --> EndNode([Final Answer])
-```
-
----
-
-## 2. Hybrid RAG Architecture (Dense + BM25 + RRF)
-
-```mermaid
-flowchart LR
-    Query[Search Query] --> Parallel{Fan-Out}
-
-    subgraph Dense Stream
-        Parallel --> Embed[ONNX Embeddings<br/>all-MiniLM-L6-v2]
-        Embed --> Chroma[Chroma Vector Store<br/>Cosine Similarity]
-        Chroma --> DenseRank[Ranked Dense List]
-    end
-
-    subgraph Lexical Stream
-        Parallel --> Tokenize[Tokenization / Stemming]
-        Tokenize --> BM25[BM25 Index<br/>Frequency Scoring]
-        BM25 --> LexRank[Ranked Lexical List]
-    end
-
-    DenseRank --> RRF[Reciprocal Rank Fusion<br/>RRF Score = 0.6 Dense + 0.4 Lexical]
-    LexRank --> RRF
-    RRF --> TopK[Top-K Fused Chunks]
-```
-
----
-
-## 3. Dual-Tier Memory Architecture
+## 1. High-Level System Architecture
 
 ```mermaid
 flowchart TB
-    subgraph Working Memory ["Working Memory (Transient / Checkpointed)"]
-        W1[Current Step State]
-        W2[Agent Scratchpad]
-        W3[Thread Execution History]
-        W1 & W2 & W3 --> PostgresSaver["AsyncPostgresSaver / MemorySaver<br/>(Graph Checkpointer)"]
+    Client["Client / Future Next.js BFF"] -->|"HTTP + Bearer JWT or HTTPOnly Cookie"| FastAPI["FastAPI App (src/app/main.py)"]
+
+    subgraph CoreAPI["API & Security Layer"]
+        FastAPI --> Corr["Correlation Middleware (X-Execution-ID / X-Trace-ID)"]
+        Corr --> Auth["Auth & RBAC (JWT / OIDC+JWKS / OwnershipService)"]
+        Auth --> Routes["API v1 Routers (/health, /api/v1/*)"]
     end
 
-    subgraph Long-Term Memory ["Long-Term Semantic Memory (Persistent)"]
-        RawText[Execution Text / Output] --> Extractor[Memory Extractor<br/>Facts, Preferences, Constraints]
-        Extractor --> Dedup{Cosine Sim > 0.85?}
-        Dedup -->|Yes| Merge[Merge / Update Record]
-        Dedup -->|No| Insert[Insert New Vector]
-        Merge & Insert --> ChromaMem["Chroma Store<br/>(Collection: agent_memory)"]
-
-        ChromaMem --> Ranker["Composite Scorer<br/>0.65 Sim + 0.25 Imp + 0.10 Recency"]
-        Ranker --> ContextInject[Supervisor Memory Context]
+    subgraph Runtime["Orchestration & Domain Services"]
+        Routes --> AgentSvc["AgentService (ToolCallingAgent)"]
+        Routes --> OrchSvc["OrchestrationService (LangGraph)"]
+        Routes --> HITLSvc["HITLService & ReplayService"]
+        Routes --> RAGSvc["RAGService"]
+        Routes --> MemSvc["MemoryService"]
+        Routes --> MCPSvc["MCPService"]
     end
 
-    WorkingMemory <--> OrchestrationGraph
-    ContextInject --> OrchestrationGraph
+    subgraph Stores["Persistence & External Integrations"]
+        OrchSvc & HITLSvc -->|"CHECKPOINT_BACKEND=postgres|memory"| PG["PostgreSQL 16 (Checkpoints + resource_ownership)"]
+        RAGSvc --> ChromaRAG["ChromaDB VectorStore (./data/chroma)"]
+        MemSvc --> ChromaMem["ChromaDB MemoryStore (./data/chroma_memory)"]
+        MCPSvc --> LocalMCP["In-Process FastMCP Server (local)"]
+        AgentSvc & OrchSvc --> LLM["LLMFactory (Mock | OpenRouter | Gemini | Groq | OpenAI)"]
+        Redis["Redis 7 (Compose provisioned; non_critical, no runtime r/w)"]
+    end
 ```
 
 ---
 
-## 4. Human-in-the-Loop (HITL) Interrupt & Resume Cycle
+## 2. Multi-Agent Orchestration Flow
+
+```mermaid
+flowchart TD
+    Start(["POST /api/v1/orchestration/run"]) --> MemRet["memory_retrieval_node"]
+    MemRet --> Sup["supervisor_node (SupervisorAgent)"]
+
+    Sup -->|"next_agent = research"| Res["research_node (ResearchAgent + Registry Tools)"]
+    Sup -->|"next_agent = data"| Data["data_node (DataAgent + Calculator/Tools)"]
+    Sup -->|"next_agent = code"| Code["code_node (CodeAgent + Registry Tools, No Shell Exec)"]
+    Sup -->|"next_agent = final or step >= 8"| AG["approval_gate_node (EscalationPolicy)"]
+
+    Res & Data & Code --> Sup
+
+    AG -->|"HITL triggered"| Interrupt(["LangGraph interrupt() -> status=interrupted"])
+    AG -->|"Approved / No HITL"| Final["final_node (FinalAgent)"]
+    Final --> MemStore["memory_storage_node"]
+    MemStore --> EndNode(["OrchestrationRunResponse"])
+```
+
+---
+
+## 3. Tool Execution and MCP Integration
+
+```mermaid
+flowchart LR
+    Agent["Agent (ToolCalling / Research / Data / Code)"] -->|"execute(name, args, ToolExecutionContext)"| Reg["ToolRegistry"]
+
+    Reg --> Perm{"Permission Check<br/>(mcp:execute / tool:sensitive)"}
+    Perm -->|"Denied"| ErrPerm["ToolResult(success=False, authorization_error)"]
+    Perm -->|"Allowed"| Budget{"Run Budget &<br/>Circuit Breaker OK?"}
+    Budget -->|"Exceeded/Disabled"| ErrBud["ToolResult(success=False)"]
+    Budget -->|"OK"| Guard["ToolGuardrails (Schema + Input Size <= 64KB)"]
+
+    Guard --> Timeout["asyncio.wait_for(tool_execution_timeout)"]
+    Timeout --> Calc["CalculatorTool (AST)"]
+    Timeout --> HTTP["SafeHTTPGetTool (Allowlist + DNS Pin + SSRF IP Check)"]
+    Timeout --> KS["KnowledgeSearchTool (RAGService + Tenant/Owner Filter)"]
+    Timeout --> MCPAdapt["MCPToolAdapter (mcp.local.*)"]
+
+    MCPAdapt --> MCPClient["MCPClient"] --> LocalSrv["Local MCPServer (calculator, text_stats)"]
+```
+
+---
+
+## 4. Authentication and Authorization Flow
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant App as Orchestration Graph
-    participant Gate as ApprovalGate Node
-    participant DB as Postgres Checkpointer
-    participant API as FastAPI /hitl Endpoints
-    actor Operator as Human Reviewer
+    participant C as Caller / BFF
+    participant API as FastAPI Endpoint
+    participant Auth as AuthProvider (jwt | oidc | dev)
+    participant IdP as OIDC / JWKS Endpoint (when AUTH_MODE=oidc)
+    participant RBAC as require_permission + OwnershipService
 
-    App->>Gate: Evaluate step action & confidence
-    Note over Gate: Action is sensitive OR confidence < 0.65
-    Gate->>DB: Persist state & set pending_action
-    Gate->>App: invoke interrupt()
-    App-->>API: 200 OK (status: 'interrupted', thread_id)
-
-    Operator->>API: GET /api/v1/hitl/pending/{thread_id}
-    API-->>Operator: Pending action details & proposed params
-
-    alt Approved
-        Operator->>API: POST /api/v1/hitl/resume/{thread_id} (approved=True)
-        API->>App: ainvoke(Command(resume={'approved': True}))
-        App->>DB: Update state (approval_status: 'approved')
-        App->>App: Proceed with tool execution
-    else Rejected
-        Operator->>API: POST /api/v1/hitl/resume/{thread_id} (approved=False, feedback='...')
-        API->>App: ainvoke(Command(resume={'approved': False, 'feedback': '...'}))
-        App->>DB: Update state (approval_status: 'rejected')
-        App->>App: Route back to Supervisor with feedback
+    C->>API: Request + Authorization Bearer or Cookie
+    API->>Auth: Extract & validate token (reject alg=none)
+    alt AUTH_MODE = oidc
+        Auth->>IdP: GET /.well-known/openid-configuration & /jwks.json (TTL cached)
+        IdP-->>Auth: Public JWKS keys
+    end
+    Auth-->>API: Verified AuthenticatedUser (or 401 Unauthorized)
+    API->>RBAC: Check Permission & resource owner_id / tenant_id
+    alt Missing Permission or Foreign Resource
+        RBAC-->>C: 403 Forbidden (or 404 on filtered store lookup)
+    else Authorized
+        RBAC-->>API: Proceed to domain service
     end
 ```
 
 ---
 
-## 5. Tool Guardrail & Consecutive-Failure Disablement Workflow
+## 5. Knowledge Ingestion and Retrieval
 
 ```mermaid
-flowchart TD
-    Req[Tool Invocation Request] --> SizeCheck{Input Payload <= 64 KB?}
-    SizeCheck -->|No| ErrSize[Reject: Payload Size Exceeded]
-    SizeCheck -->|Yes| BudgetCheck{Run Tool Calls < 10?}
-    BudgetCheck -->|No| ErrBudget[Reject: Tool Budget Exhausted]
-    BudgetCheck -->|Yes| FailCheck{Consecutive Failures < 3?}
-    FailCheck -->|No| ErrDisabled[Reject: Tool Disabled for Remainder of Run]
-    FailCheck -->|Yes| Exec[Execute Tool Logic]
+flowchart LR
+    Upload["POST /documents or /documents/upload"] --> Stream["Bounded Stream Read (64KB chunks <= RAG_MAX_FILE_SIZE_BYTES)"]
+    Stream --> Val["Filename Sanitize + Format (.txt/.md/.pdf) + %PDF Check"]
+    Val --> Chunk["RecursiveChunker (size=800, overlap=150)"]
+    Chunk --> EmbIngest["EmbeddingProvider (local ONNX | mock | openai)"]
+    EmbIngest --> Store["ChromaVectorStore (owner_id, tenant_id metadata)"]
 
-    Exec --> SuccessCheck{Execution Succeeded?}
-    SuccessCheck -->|Yes| ResetCounter[Reset Failure Count to 0]
-    ResetCounter --> OutputCheck{Output Payload <= 1 MB?}
-    OutputCheck -->|Yes| ReturnSuccess[Return ToolResult]
-    OutputCheck -->|No| TruncateOutput[Truncate Payload & Warn]
-
-    SuccessCheck -->|No| IncCounter[Increment Failure Count]
-    IncCounter --> ReturnIsolatedErr[Return Structured Error ToolResult]
+    Query["POST /search or /query"] --> Scope["Tenant/Owner Metadata Filter"]
+    Scope --> Dense["Dense Vector Search (Chroma)"]
+    Scope --> BM25["BM25 Lexical Score (rebuilt over stored chunks)"]
+    Dense & BM25 --> RRF["Reciprocal Rank Fusion (alpha=0.6)"]
+    RRF --> TopK["Top-K Results / Grounded Citations"]
 ```
 
 ---
 
-## 6. Execution Replay & Fork Architecture
+## 6. HITL and Replay Workflow
 
 ```mermaid
-flowchart LR
-    OriginalThread[(Original Checkpoint History)] --> Fetch[Replay Service]
-    Fetch --> TargetStep{Target Node / Step}
+sequenceDiagram
+    autonumber
+    participant Op as Operator / Admin
+    participant API as HITL & Replay Endpoints
+    participant Own as OwnershipService
+    participant CP as Checkpointer (Postgres / Memory)
+    participant Graph as LangGraph Orchestration
 
-    TargetStep --> ForkDecision{Fork New Thread?}
-    ForkDecision -->|fork=True| NewThread[(New Thread Checkpoint)]
-    ForkDecision -->|fork=False| InPlace[(Resume in Existing Thread)]
+    Op->>API: GET /api/v1/hitl/pending/{thread_id}
+    API->>Own: Verify thread owner_id / tenant_id
+    API->>CP: Inspect interrupt payload
+    API-->>Op: PendingApprovalResponse
 
-    Overrides[Override Inputs / Mock Tool Results] --> ApplyOverrides[Validate & Patch Checkpoint State]
-    ApplyOverrides --> ResumeGraph[Resume LangGraph Execution]
-    NewThread --> ApplyOverrides
-    InPlace --> ApplyOverrides
-    ResumeGraph --> Output[New Orchestration Response]
+    Op->>API: POST /api/v1/hitl/resume/{thread_id} (decision, interrupt_id)
+    API->>CP: Verify thread exists (404) & pending interrupt matches (409)
+    API->>Graph: ainvoke(Command(resume=...), thread_id)
+    Graph-->>Op: ResumeTaskResponse (completed | interrupted | error)
+
+    Op->>API: POST /api/v1/orchestration/replay (Admin + source_thread_id)
+    API->>Own: Verify source thread ownership
+    API->>CP: Fork snapshot + apply validated state modifications
+    API->>Graph: Execute new replay_thread_id
+    API-->>Op: ReplayResult
+```
+
+---
+
+## 7. Infrastructure and Persistence Architecture
+
+```mermaid
+flowchart TB
+    subgraph Compose["Docker Compose Network (orchestrator_net)"]
+        Backend["backend (python:3.12-slim, UID 10001, :8000)"]
+        PG["postgres (postgres:16-alpine, 127.0.0.1:5432 dev / internal prod)"]
+        Redis["redis (redis:7-alpine, 127.0.0.1:6379 dev / internal prod)"]
+    end
+
+    VolChroma[("chroma_data:/app/data")] --- Backend
+    VolPG[("postgres_data:/var/lib/postgresql/data")] --- PG
+    VolRedis[("redis_data:/data")] --- Redis
+
+    Backend -->|"psycopg AsyncConnectionPool (checkpoints + ownership)"| PG
+    Backend -.->|"Not used at runtime (non_critical readiness)"| Redis
+    Probe["Orchestrator Probe"] -->|"GET /health (liveness)"| Backend
+    Probe -->|"GET /api/v1/health (readiness)"| Backend
 ```

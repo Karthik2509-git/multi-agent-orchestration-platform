@@ -1,0 +1,34 @@
+# ==============================================================================
+# Multi-Agent Orchestration Platform - Frontend Docker Build Ignore
+# ==============================================================================
+
+# Dependencies & build output
+node_modules/
+.next/
+out/
+
+# Version control & local secrets
+.git/
+.gitignore
+.env
+.env*
+!.env.example
+*.pem
+*.key
+
+# Test, lint & coverage artifacts
+coverage/
+test-results/
+playwright-report/
+**/*.test.ts
+**/*.test.tsx
+**/__tests__/
+src/test/
+vitest.config.ts
+
+# Local caches & logs
+tsconfig.tsbuildinfo
+next-env.d.ts
+*.log
+logs/
+Dockerfile*

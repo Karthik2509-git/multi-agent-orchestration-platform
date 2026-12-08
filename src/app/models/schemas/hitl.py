@@ -28,6 +28,10 @@ class ResumeTaskRequest(BaseModel):
     override_output: Optional[str] = Field(
         default=None, description="Direct replacement output if taking over"
     )
+    interrupt_id: Optional[str] = Field(
+        default=None,
+        description="Optional interrupt ID to verify against the active pending approval",
+    )
 
 
 class ResumeTaskResponse(BaseModel):

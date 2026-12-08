@@ -35,7 +35,7 @@ from src.app.models.schemas.llm import LLMResponse, ToolCall
 from src.app.observability import get_telemetry_manager
 from src.app.rag.chroma_store import ChromaVectorStore
 from src.app.rag.embeddings import MockEmbeddingProvider
-from src.app.rag.service import RAGService, get_rag_service
+from src.app.rag.service import RAGService, get_rag_service, reset_rag_service
 from src.app.replay.models import MockToolResult, ReplayModification
 from src.app.replay.service import ReplayService
 from src.app.services.agent_service import build_default_tool_registry
@@ -56,6 +56,10 @@ from src.app.tools.registry import ToolRegistry
 @pytest.fixture
 def test_app():
     """Create a configured test application with memory backend and mock embeddings."""
+    from src.app.memory.service import reset_memory_service
+
+    reset_rag_service()
+    reset_memory_service()
     app = create_app()
     test_settings = Settings(
         app_env="testing",
@@ -68,6 +72,8 @@ def test_app():
         telemetry_enabled=True,
         telemetry_exporter="memory",
         telemetry_record_payloads=False,
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
     app.dependency_overrides[get_settings] = lambda: test_settings
     return app
@@ -173,12 +179,15 @@ async def test_e2e_03_mcp_tool_execution():
         mcp_local_server_enabled=True,
         mcp_local_server_name="local",
         mcp_allowed_tools=["mcp.local.calculator"],
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
     )
 
     mcp_service = MCPService(settings=settings)
     await mcp_service.initialize()
 
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_mcp_service] = lambda: mcp_service
 
     try:
@@ -240,7 +249,13 @@ async def test_e2e_03_mcp_tool_execution():
 @pytest.mark.asyncio
 async def test_e2e_04_rag_workflow():
     """Verify document ingestion -> vector storage -> hybrid search -> citation generation."""
-    settings = Settings(rag_enabled=True, rag_embedding_provider="mock", llm_provider="mock")
+    settings = Settings(
+        rag_enabled=True,
+        rag_embedding_provider="mock",
+        llm_provider="mock",
+        auth_mode="dev",
+        auth_dev_bypass_enabled=True,
+    )
     store = ChromaVectorStore(collection_name="test_e2e_rag_kb", ephemeral=True)
     embedder = MockEmbeddingProvider(dimension=16)
     rag_mock_llm = MockLLMProvider(
@@ -259,6 +274,7 @@ async def test_e2e_04_rag_workflow():
     )
 
     app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_rag_service] = lambda: rag_service
 
     with TestClient(app) as client:
@@ -318,7 +334,7 @@ async def test_e2e_04_rag_workflow():
 @pytest.mark.asyncio
 async def test_e2e_05_memory_workflow(test_app):
     """Verify semantic memory creation -> scope isolation -> cross-scope segregation."""
-    from src.app.memory.service import MemoryService
+    from src.app.memory.service import MemoryService, get_memory_service
     from src.app.memory.stores.chroma_memory_store import ChromaMemoryStore
 
     settings = Settings(memory_enabled=True, checkpoint_backend="memory")
@@ -330,50 +346,48 @@ async def test_e2e_05_memory_workflow(test_app):
     )
     mem_service = MemoryService(store=mem_store, settings=settings)
 
-    with patch("src.app.api.v1.endpoints.memory.get_memory_service", return_value=mem_service):
-        with TestClient(test_app) as client:
-            # 1. Create memory in scope "team_alpha"
-            create_resp = client.post(
-                "/api/v1/memory",
-                json={
-                    "content": (
-                        "Coding convention: all models must inherit from Pydantic BaseModel."
-                    ),
-                    "scope_id": "team_alpha",
-                    "memory_type": "user_preference",
-                    "importance": 0.9,
-                },
-            )
-            assert create_resp.status_code == status.HTTP_201_CREATED
-            mem_id = create_resp.json()["memory"]["id"]
+    test_app.dependency_overrides[get_memory_service] = lambda: mem_service
+    with TestClient(test_app) as client:
+        # 1. Create memory in scope "team_alpha"
+        create_resp = client.post(
+            "/api/v1/memory",
+            json={
+                "content": ("Coding convention: all models must inherit from Pydantic BaseModel."),
+                "scope_id": "team_alpha",
+                "memory_type": "user_preference",
+                "importance": 0.9,
+            },
+        )
+        assert create_resp.status_code == status.HTTP_201_CREATED
+        mem_id = create_resp.json()["memory"]["id"]
 
-            # 2. Search memories in matching scope "team_alpha"
-            search_alpha = client.post(
-                "/api/v1/memory/search",
-                json={
-                    "query": "BaseModel inheritance rules",
-                    "scope_id": "team_alpha",
-                    "top_k": 3,
-                },
-            )
-            assert search_alpha.status_code == status.HTTP_200_OK
-            alpha_data = search_alpha.json()
-            assert alpha_data["count"] >= 1
-            assert "BaseModel" in alpha_data["results"][0]["memory"]["content"]
+        # 2. Search memories in matching scope "team_alpha"
+        search_alpha = client.post(
+            "/api/v1/memory/search",
+            json={
+                "query": "BaseModel inheritance rules",
+                "scope_id": "team_alpha",
+                "top_k": 3,
+            },
+        )
+        assert search_alpha.status_code == status.HTTP_200_OK
+        alpha_data = search_alpha.json()
+        assert alpha_data["count"] >= 1
+        assert "BaseModel" in alpha_data["results"][0]["memory"]["content"]
 
-            # 3. Scope Isolation: search in different scope "team_beta" must return 0 results
-            search_beta = client.post(
-                "/api/v1/memory/search",
-                json={"query": "BaseModel inheritance rules", "scope_id": "team_beta", "top_k": 3},
-            )
-            assert search_beta.status_code == status.HTTP_200_OK
-            beta_data = search_beta.json()
-            assert beta_data["count"] == 0, "Memory must NOT leak across scopes!"
+        # 3. Scope Isolation: search in different scope "team_beta" must return 0 results
+        search_beta = client.post(
+            "/api/v1/memory/search",
+            json={"query": "BaseModel inheritance rules", "scope_id": "team_beta", "top_k": 3},
+        )
+        assert search_beta.status_code == status.HTTP_200_OK
+        beta_data = search_beta.json()
+        assert beta_data["count"] == 0, "Memory must NOT leak across scopes!"
 
-            # 4. Verify memory retrieval endpoint
-            get_resp = client.get(f"/api/v1/memory/{mem_id}?scope_id=team_alpha")
-            assert get_resp.status_code == status.HTTP_200_OK
-            assert get_resp.json()["memory"]["id"] == mem_id
+        # 4. Verify memory retrieval endpoint
+        get_resp = client.get(f"/api/v1/memory/{mem_id}?scope_id=team_alpha")
+        assert get_resp.status_code == status.HTTP_200_OK
+        assert get_resp.json()["memory"]["id"] == mem_id
 
 
 # =============================================================================

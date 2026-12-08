@@ -1,7 +1,16 @@
 """Multi-agent orchestration API endpoints."""
 
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from src.app.auth import (
+    AuthenticatedUser,
+    Permission,
+    get_ownership_service,
+    require_permission,
+    verify_resource_access,
+)
 from src.app.core.config import Settings, get_settings
 from src.app.core.logging import get_logger
 from src.app.models.schemas.orchestration import (
@@ -27,18 +36,50 @@ router = APIRouter()
 )
 async def run_orchestration(
     request: OrchestrationRunRequest,
+    current_user: AuthenticatedUser = Depends(require_permission(Permission.ORCHESTRATION_RUN)),
     settings: Settings = Depends(get_settings),
 ) -> OrchestrationRunResponse:
     """Execute a task using the multi-agent supervisor graph."""
-    logger.info("Received orchestration request: '%s'", request.task[:80])
+    logger.info(
+        "Received orchestration request from user '%s': '%s'",
+        current_user.user_id,
+        request.task[:80],
+    )
+
+    ownership = get_ownership_service()
+    active_thread_id = request.thread_id or str(uuid4())
+    existing_owner = await ownership.get_owner("thread", active_thread_id, settings=settings)
+    if existing_owner is not None:
+        verify_resource_access(
+            current_user,
+            existing_owner.owner_id,
+            existing_owner.tenant_id,
+            resource_label="execution thread",
+        )
+    else:
+        await ownership.register_owner(
+            "thread",
+            active_thread_id,
+            owner_id=current_user.user_id,
+            tenant_id=current_user.tenant_id,
+            settings=settings,
+        )
 
     try:
         response = await run_orchestrated_task(
             task=request.task,
             settings=settings,
-            thread_id=request.thread_id,
+            thread_id=active_thread_id,
             scope_id=request.scope_id,
             require_human_review=request.require_human_review,
+            extra_metadata={
+                "owner_id": current_user.user_id,
+                "tenant_id": current_user.tenant_id,
+                "is_admin": current_user.is_admin,
+                "auth_method": current_user.auth_method,
+            },
+            user_permissions=[p.value for p in current_user.permissions],
+            enforce_permissions=True,
         )
         return response
     except ValueError as val_err:
@@ -51,10 +92,10 @@ async def run_orchestration(
             detail=str(val_err),
         )
     except Exception as exc:
-        logger.error("Internal error during orchestration run: %s", str(exc))
+        logger.exception("Internal error during orchestration run: %s", str(exc))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Orchestration encountered an internal error: {str(exc)}",
+            detail="Orchestration failed due to an internal server error.",
         )
 
 
@@ -69,20 +110,59 @@ async def run_orchestration(
 )
 async def replay_orchestration(
     request: ReplayRequest,
+    current_user: AuthenticatedUser = Depends(require_permission(Permission.ORCHESTRATION_REPLAY)),
     settings: Settings = Depends(get_settings),
 ) -> ReplayResult:
     """Fork and replay an existing execution with validated modifications."""
     from src.app.replay.service import get_replay_service
 
-    logger.info("Received execution replay request for thread '%s'", request.source_thread_id)
+    logger.info(
+        "Received execution replay request from user '%s' for thread '%s'",
+        current_user.user_id,
+        request.source_thread_id,
+    )
+
+    ownership = get_ownership_service()
+    existing_owner = await ownership.get_owner(
+        "thread", request.source_thread_id, settings=settings
+    )
+    if existing_owner is not None:
+        verify_resource_access(
+            current_user,
+            existing_owner.owner_id,
+            existing_owner.tenant_id,
+            resource_label="source execution thread",
+        )
+    elif not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: you do not own this source execution thread.",
+        )
+
     service = get_replay_service(settings)
     result = await service.fork_and_replay(
         source_thread_id=request.source_thread_id,
         modifications=request.modifications,
+        user_permissions=[p.value for p in current_user.permissions],
+        enforce_permissions=True,
+        extra_metadata={
+            "owner_id": current_user.user_id,
+            "tenant_id": current_user.tenant_id,
+            "is_admin": current_user.is_admin,
+            "auth_method": current_user.auth_method,
+        },
     )
     if not result.success and result.error_category == "source_not_found":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=result.error or "Source execution thread not found.",
+        )
+    if result.replay_thread_id:
+        await ownership.register_owner(
+            "thread",
+            result.replay_thread_id,
+            owner_id=current_user.user_id,
+            tenant_id=current_user.tenant_id,
+            settings=settings,
         )
     return result
